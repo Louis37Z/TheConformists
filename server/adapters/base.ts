@@ -1,9 +1,12 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   AppSettings,
   CliBackendId,
+  CloudConfig,
+  ExecutionMode,
   ModelOption,
   ProviderStatus,
 } from '../../shared/types.js';
@@ -12,6 +15,8 @@ export interface RunTurnParams {
   modelId: string;
   prompt: string;
   cwd: string;
+  executionMode: ExecutionMode;
+  cloudConfig?: CloudConfig;
   sessionId?: string;
   settings: AppSettings;
   signal?: AbortSignal;
@@ -42,7 +47,43 @@ export interface CliAdapter {
 }
 
 /**
- * Resolve an executable from custom path, PATH, or candidate paths.
+ * Standard extra search directories across Windows, macOS, and Linux,
+ * covering Homebrew, npm global, ~/.local/bin, Cargo, Volta, etc.
+ */
+function getCommonBinDirs(): string[] {
+  const home = os.homedir();
+  if (process.platform === 'win32') {
+    return [
+      path.join(home, 'AppData', 'Roaming', 'npm'),
+      path.join(home, '.local', 'bin'),
+      path.join(home, '.cargo', 'bin'),
+      path.join(home, 'scoop', 'shims'),
+      path.join(home, '.volta', 'bin'),
+    ];
+  }
+  if (process.platform === 'darwin') {
+    return [
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      path.join(home, '.local', 'bin'),
+      path.join(home, '.npm-global', 'bin'),
+      path.join(home, '.volta', 'bin'),
+      path.join(home, '.cargo', 'bin'),
+      path.join(home, '.nvm', 'current', 'bin'),
+    ];
+  }
+  return [
+    '/usr/local/bin',
+    '/usr/bin',
+    path.join(home, '.local', 'bin'),
+    path.join(home, '.npm-global', 'bin'),
+    path.join(home, '.volta', 'bin'),
+    path.join(home, '.cargo', 'bin'),
+  ];
+}
+
+/**
+ * Resolve an executable from custom path, PATH, common OS bin dirs, or candidate paths.
  */
 export function resolveExecutable(
   names: string[],
@@ -54,11 +95,16 @@ export function resolveExecutable(
   }
 
   const pathEnv = process.env.PATH || '';
-  const pathDirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const searchDirs = Array.from(
+    new Set([
+      ...pathEnv.split(path.delimiter).filter(Boolean),
+      ...getCommonBinDirs(),
+    ])
+  );
   const exts =
     process.platform === 'win32' ? ['.exe', '.cmd', '.bat', ''] : [''];
 
-  for (const dir of pathDirs) {
+  for (const dir of searchDirs) {
     for (const name of names) {
       for (const ext of exts) {
         const candidate = path.join(dir, name.endsWith(ext) ? name : name + ext);
@@ -100,16 +146,23 @@ export function spawnSafe(
     env?: NodeJS.ProcessEnv;
   }
 ): ChildProcess {
+  const safeCwd =
+    options.cwd && fs.existsSync(options.cwd) ? options.cwd : os.homedir();
+
   if (needsShell(binary)) {
-    return spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', binary, ...args], {
-      cwd: options.cwd,
-      env: options.env ?? process.env,
-      shell: false,
-      windowsHide: true,
-    });
+    return spawn(
+      process.env.ComSpec || 'cmd.exe',
+      ['/d', '/s', '/c', binary, ...args],
+      {
+        cwd: safeCwd,
+        env: options.env ?? process.env,
+        shell: false,
+        windowsHide: true,
+      }
+    );
   }
   return spawn(binary, args, {
-    cwd: options.cwd,
+    cwd: safeCwd,
     env: options.env ?? process.env,
     shell: false,
     windowsHide: true,
@@ -182,7 +235,10 @@ export function execCapture(
   });
 }
 
-export function attachAbort(child: ChildProcess, signal?: AbortSignal): () => void {
+export function attachAbort(
+  child: ChildProcess,
+  signal?: AbortSignal
+): () => void {
   if (!signal) return () => {};
   const onAbort = () => {
     try {

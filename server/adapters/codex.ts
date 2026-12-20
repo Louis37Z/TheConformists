@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,8 +10,8 @@ import {
   attachAbort,
   createLineParser,
   execCapture,
-  needsShell,
   resolveExecutable,
+  spawnSafe,
   type CliAdapter,
   type RunTurnParams,
   type RunTurnResult,
@@ -46,7 +45,20 @@ async function findWindowsAppsCodex(): Promise<string | undefined> {
 export async function findCodexBinary(
   settings: AppSettings
 ): Promise<string | undefined> {
-  const fromPath = resolveExecutable(['codex'], settings.customPaths.codex);
+  const home = os.homedir();
+  const extra =
+    process.platform === 'darwin'
+      ? [
+          '/Applications/Codex.app/Contents/Resources/codex',
+          '/opt/homebrew/bin/codex',
+          '/usr/local/bin/codex',
+          path.join(home, '.local', 'bin', 'codex'),
+        ]
+      : process.platform === 'linux'
+      ? ['/usr/local/bin/codex', path.join(home, '.local', 'bin', 'codex')]
+      : [];
+
+  const fromPath = resolveExecutable(['codex'], settings.customPaths.codex, extra);
   if (fromPath) return fromPath;
   return findWindowsAppsCodex();
 }
@@ -162,27 +174,33 @@ export const codexAdapter: CliAdapter = {
         '--json',
         '-m',
         params.modelId,
-        '-C',
-        params.cwd,
         '--skip-git-repo-check'
       );
+
+      if (params.executionMode === 'cloud') {
+        args.push('--cloud');
+        if (params.cloudConfig?.codexEnvId?.trim()) {
+          args.push('--env', params.cloudConfig.codexEnvId.trim());
+        }
+      } else {
+        args.push('-C', params.cwd);
+      }
     }
 
-    if (params.settings.permissionMode === 'auto') {
-      args.push('-s', 'workspace-write', '-c', 'approval_policy="never"');
-    } else {
-      args.push('-s', 'read-only', '-c', 'approval_policy="never"');
+    if (params.executionMode !== 'cloud') {
+      if (params.settings.permissionMode === 'auto') {
+        args.push('-s', 'workspace-write', '-c', 'approval_policy="never"');
+      } else {
+        args.push('-s', 'read-only', '-c', 'approval_policy="never"');
+      }
     }
 
     args.push('-');
 
     return new Promise((resolve) => {
-      const useShell = needsShell(binary);
-      const child = spawn(useShell ? `"${binary}"` : binary, args, {
+      const child = spawnSafe(binary, args, {
         cwd: params.cwd,
         env: process.env,
-        shell: useShell,
-        windowsHide: true,
       });
 
       const detachAbort = attachAbort(child, params.signal);
@@ -229,7 +247,7 @@ export const codexAdapter: CliAdapter = {
             errorMsg = ev.message || ev.error?.message || JSON.stringify(ev);
           }
         } catch {
-          // ignore non-json
+          // ignore
         }
       });
 

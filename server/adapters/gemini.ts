@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,32 +10,48 @@ import {
   attachAbort,
   createLineParser,
   execCapture,
-  needsShell,
   resolveExecutable,
+  spawnSafe,
   type CliAdapter,
   type RunTurnParams,
   type RunTurnResult,
 } from './base.js';
 
 export function findGeminiCliBinary(settings: AppSettings): string | undefined {
-  const candidates = [
-    path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'gemini.cmd'),
-  ];
+  const home = os.homedir();
+  const candidates =
+    process.platform === 'win32'
+      ? [path.join(home, 'AppData', 'Roaming', 'npm', 'gemini.cmd')]
+      : [
+          '/opt/homebrew/bin/gemini',
+          '/usr/local/bin/gemini',
+          path.join(home, '.npm-global', 'bin', 'gemini'),
+        ];
   return resolveExecutable(['gemini'], settings.customPaths.gemini, candidates);
 }
 
 /**
- * Reads mounted local folders from Gemini Web / Desktop Connector
- * (%LOCALAPPDATA%\Gemini\connected_folders.json).
+ * Cross-platform path for Gemini Web / Desktop Connector connected_folders.json.
  */
+function getGeminiConnectedFoldersPath(): string {
+  const home = os.homedir();
+  if (process.platform === 'win32') {
+    return path.join(home, 'AppData', 'Local', 'Gemini', 'connected_folders.json');
+  }
+  if (process.platform === 'darwin') {
+    return path.join(
+      home,
+      'Library',
+      'Application Support',
+      'Gemini',
+      'connected_folders.json'
+    );
+  }
+  return path.join(home, '.config', 'Gemini', 'connected_folders.json');
+}
+
 export function getGeminiWebMountedFolders(): string[] {
-  const filePath = path.join(
-    os.homedir(),
-    'AppData',
-    'Local',
-    'Gemini',
-    'connected_folders.json'
-  );
+  const filePath = getGeminiConnectedFoldersPath();
   if (!fs.existsSync(filePath)) return [];
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -71,7 +86,7 @@ export const geminiCliAdapter: CliAdapter = {
           label: 'Gemini CLI',
           installed: false,
           modelCount: 0,
-          note: '未安装独立 gemini CLI（可直接使用 AGY CLI）',
+          note: '未安装（可用 AGY CLI）',
         },
         models: [],
       };
@@ -119,18 +134,22 @@ export const geminiCliAdapter: CliAdapter = {
       return { text: '', error: 'Gemini CLI 未安装' };
     }
 
-    const args = ['-p', params.prompt, '-m', params.modelId, '--output-format', 'stream-json'];
+    const args = [
+      '-p',
+      params.prompt,
+      '-m',
+      params.modelId,
+      '--output-format',
+      'stream-json',
+    ];
     if (params.settings.permissionMode === 'auto') {
       args.push('--yolo');
     }
 
     return new Promise((resolve) => {
-      const useShell = needsShell(binary);
-      const child = spawn(useShell ? `"${binary}"` : binary, args, {
+      const child = spawnSafe(binary, args, {
         cwd: params.cwd,
         env: process.env,
-        shell: useShell,
-        windowsHide: true,
       });
 
       const detachAbort = attachAbort(child, params.signal);
@@ -176,11 +195,6 @@ export const geminiCliAdapter: CliAdapter = {
   },
 };
 
-/**
- * Gemini Web Task Mode Bridge:
- * Uses the user's Gemini Web / Desktop connected local folder to hand off tasks
- * via `.conformists/gemini-web/inbox-<id>.md` and watch for `outbox-<id>.md`.
- */
 export const geminiWebAdapter: CliAdapter = {
   backend: 'gemini-web',
 
@@ -203,9 +217,9 @@ export const geminiWebAdapter: CliAdapter = {
         displayName: 'Gemini 网页版任务模式',
         provider: 'gemini',
         backend: 'gemini-web',
-        backendLabel: 'Gemini Web Task',
+        backendLabel: 'Gemini Web',
         available: true,
-        tags: isMounted ? ['mounted'] : ['bridge'],
+        tags: isMounted ? ['mounted', 'cloud'] : ['cloud'],
       },
     ];
 
@@ -217,10 +231,10 @@ export const geminiWebAdapter: CliAdapter = {
         installed: mounted.length > 0,
         modelCount: models.length,
         note: isMounted
-          ? '当前工作区已挂载至 Gemini 网页版连接器'
+          ? '当前工作区已挂载'
           : mounted.length > 0
-          ? `已检测到 ${mounted.length} 个挂载目录（任务将通过工作区桥接文件协作）`
-          : '使用 .conformists/gemini-web 桥接目录与网页端协作',
+          ? `已探测 ${mounted.length} 个挂载目录`
+          : '使用工作区桥接目录协作',
       },
       models,
     };
@@ -235,9 +249,9 @@ export const geminiWebAdapter: CliAdapter = {
     const outboxFile = path.join(bridgeDir, `outbox-${taskId}.md`);
 
     const handoffDoc = [
-      `# Gemini Web Task Handoff (${taskId})`,
+      `# Gemini Web Task (${taskId})`,
       '',
-      `完成后请将结果写入：\`${outboxFile}\``,
+      `结果写入：\`${outboxFile}\``,
       '',
       '---',
       '',
@@ -246,10 +260,9 @@ export const geminiWebAdapter: CliAdapter = {
 
     fs.writeFileSync(inboxFile, handoffDoc, 'utf8');
     params.onSystemEvent?.(
-      `已写入任务桥接文件 .conformists/gemini-web/inbox-${taskId}.md，等待网页端写入 outbox-${taskId}.md`
+      `已生成 .conformists/gemini-web/inbox-${taskId}.md，等待写入 outbox-${taskId}.md`
     );
 
-    // Wait for outbox file to appear (or abort)
     return new Promise((resolve) => {
       let done = false;
       const cleanup = () => {
@@ -260,7 +273,7 @@ export const geminiWebAdapter: CliAdapter = {
         if (done) return;
         done = true;
         cleanup();
-        resolve({ text: '', error: '已取消等待 Gemini 网页端响应' });
+        resolve({ text: '', error: '已取消等待网页端响应' });
       };
       params.signal?.addEventListener('abort', onAbort, { once: true });
 
@@ -276,7 +289,7 @@ export const geminiWebAdapter: CliAdapter = {
               resolve({ text: content, sessionId: taskId });
             }
           } catch {
-            // file may still be flushing
+            // retry
           }
         }
       }, 1500);

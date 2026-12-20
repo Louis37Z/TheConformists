@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,18 +10,27 @@ import {
   attachAbort,
   createLineParser,
   execCapture,
-  needsShell,
   resolveExecutable,
+  spawnSafe,
   type CliAdapter,
   type RunTurnParams,
   type RunTurnResult,
 } from './base.js';
 
 export function findClaudeBinary(settings: AppSettings): string | undefined {
-  const candidates = [
-    path.join(os.homedir(), '.local', 'bin', 'claude.exe'),
-    path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'claude.cmd'),
-  ];
+  const home = os.homedir();
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(home, '.local', 'bin', 'claude.exe'),
+          path.join(home, 'AppData', 'Roaming', 'npm', 'claude.cmd'),
+        ]
+      : [
+          path.join(home, '.claude', 'local', 'claude'),
+          path.join(home, '.local', 'bin', 'claude'),
+          '/opt/homebrew/bin/claude',
+          '/usr/local/bin/claude',
+        ];
   return resolveExecutable(['claude'], settings.customPaths.claude, candidates);
 }
 
@@ -30,7 +38,6 @@ function discoverClaudeModels(): ModelOption[] {
   const models: ModelOption[] = [];
   const seen = new Set<string>();
 
-  // Check ~/.claude/settings.json for custom configured model
   try {
     const settingsPath = path.join(os.homedir(), '.claude', 'settings.json');
     if (fs.existsSync(settingsPath)) {
@@ -43,7 +50,7 @@ function discoverClaudeModels(): ModelOption[] {
           displayName: `${cfg.model.trim()} (Default)`,
           provider: 'claude',
           backend: 'claude-cli',
-          backendLabel: 'Claude Code',
+          backendLabel: 'Claude CLI',
           available: true,
         });
       }
@@ -52,13 +59,11 @@ function discoverClaudeModels(): ModelOption[] {
     // ignore
   }
 
-  const aliases = [
+  for (const a of [
     { id: 'opus', name: 'Claude Opus (CLI)' },
     { id: 'sonnet', name: 'Claude Sonnet (CLI)' },
     { id: 'haiku', name: 'Claude Haiku (CLI)' },
-  ];
-
-  for (const a of aliases) {
+  ]) {
     if (!seen.has(a.id)) {
       models.push({
         key: `claude-cli:${a.id}`,
@@ -66,7 +71,7 @@ function discoverClaudeModels(): ModelOption[] {
         displayName: a.name,
         provider: 'claude',
         backend: 'claude-cli',
-        backendLabel: 'Claude Code',
+        backendLabel: 'Claude CLI',
         available: true,
       });
     }
@@ -90,7 +95,7 @@ export const claudeAdapter: CliAdapter = {
           label: 'Claude Code CLI',
           installed: false,
           modelCount: 0,
-          note: '未安装独立 claude CLI（可直接使用 AGY 内的 Claude 模型）',
+          note: '未安装（可用 AGY 内 Claude）',
         },
         models: [],
       };
@@ -137,12 +142,9 @@ export const claudeAdapter: CliAdapter = {
     }
 
     return new Promise((resolve) => {
-      const useShell = needsShell(binary);
-      const child = spawn(useShell ? `"${binary}"` : binary, args, {
+      const child = spawnSafe(binary, args, {
         cwd: params.cwd,
         env: process.env,
-        shell: useShell,
-        windowsHide: true,
       });
 
       const detachAbort = attachAbort(child, params.signal);

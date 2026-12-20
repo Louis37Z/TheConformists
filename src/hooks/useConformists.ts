@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AppSettings, AppSnapshot } from '../../shared/types';
+import type {
+  AppSettings,
+  AppSnapshot,
+  CloudConfig,
+  ExecutionMode,
+} from '../../shared/types';
 
 async function postJson<T = unknown>(url: string, body?: unknown): Promise<T> {
   const res = await fetch(url, {
@@ -23,9 +28,7 @@ export function useConformists() {
   const fetchSnapshot = useCallback(async () => {
     try {
       const res = await fetch('/api/snapshot');
-      if (res.ok) {
-        setSnapshot(await res.json());
-      }
+      if (res.ok) setSnapshot(await res.json());
     } catch {
       // retry via ws
     }
@@ -47,22 +50,16 @@ export function useConformists() {
       ws.onmessage = (ev) => {
         try {
           const msg = JSON.parse(ev.data);
-          if (msg.type === 'snapshot' && msg.data) {
-            setSnapshot(msg.data);
-          }
+          if (msg.type === 'snapshot' && msg.data) setSnapshot(msg.data);
         } catch {
           // ignore
         }
       };
       ws.onclose = () => {
         setConnected(false);
-        if (!closed) {
-          timer = setTimeout(connect, 1800);
-        }
+        if (!closed) timer = setTimeout(connect, 1800);
       };
-      ws.onerror = () => {
-        ws.close();
-      };
+      ws.onerror = () => ws.close();
     }
 
     connect();
@@ -76,8 +73,7 @@ export function useConformists() {
   const refreshAll = useCallback(async () => {
     setRefreshing(true);
     try {
-      const next = await postJson<AppSnapshot>('/api/refresh');
-      setSnapshot(next);
+      setSnapshot(await postJson<AppSnapshot>('/api/refresh'));
     } finally {
       setRefreshing(false);
     }
@@ -86,24 +82,51 @@ export function useConformists() {
   const refreshQuotas = useCallback(async () => {
     setRefreshing(true);
     try {
-      const next = await postJson<AppSnapshot>('/api/quotas/refresh');
-      setSnapshot(next);
+      setSnapshot(await postJson<AppSnapshot>('/api/quotas/refresh'));
     } finally {
       setRefreshing(false);
     }
   }, []);
 
+  const createProject = useCallback(
+    async (input: {
+      name: string;
+      executionMode: ExecutionMode;
+      workspaceDir?: string;
+      cloudConfig?: CloudConfig;
+    }) => {
+      const res = await postJson<{ snapshot: AppSnapshot }>(
+        '/api/projects',
+        input
+      );
+      setSnapshot(res.snapshot);
+    },
+    []
+  );
+
+  const selectProject = useCallback(async (id: string) => {
+    setSnapshot(
+      await postJson<AppSnapshot>(
+        `/api/projects/${encodeURIComponent(id)}/select`
+      )
+    );
+  }, []);
+
+  const deleteProject = useCallback(async (id: string) => {
+    const res = await fetch(`/api/projects/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    if (res.ok) setSnapshot(await res.json());
+  }, []);
+
   const updateSettings = useCallback(async (patch: Partial<AppSettings>) => {
-    const next = await postJson<AppSnapshot>('/api/settings', patch);
-    setSnapshot(next);
+    setSnapshot(await postJson<AppSnapshot>('/api/settings', patch));
   }, []);
 
   const setOrchestrator = useCallback(async (modelKey: string, name?: string) => {
-    const next = await postJson<AppSnapshot>('/api/orchestrator', {
-      modelKey,
-      name,
-    });
-    setSnapshot(next);
+    setSnapshot(
+      await postJson<AppSnapshot>('/api/orchestrator', { modelKey, name })
+    );
   }, []);
 
   const addExecutor = useCallback(
@@ -153,13 +176,11 @@ export function useConformists() {
   }, []);
 
   const stopAgent = useCallback(async (agentId?: string) => {
-    const next = await postJson<AppSnapshot>('/api/stop', { agentId });
-    setSnapshot(next);
+    setSnapshot(await postJson<AppSnapshot>('/api/stop', { agentId }));
   }, []);
 
   const resetSession = useCallback(async () => {
-    const next = await postJson<AppSnapshot>('/api/reset');
-    setSnapshot(next);
+    setSnapshot(await postJson<AppSnapshot>('/api/reset'));
   }, []);
 
   return {
@@ -168,6 +189,9 @@ export function useConformists() {
     refreshing,
     refreshAll,
     refreshQuotas,
+    createProject,
+    selectProject,
+    deleteProject,
     updateSettings,
     setOrchestrator,
     addExecutor,

@@ -17,22 +17,38 @@ import {
 } from './base.js';
 
 export function findDshBinary(settings: AppSettings): string | undefined {
-  const candidates = [
-    'D:\\Tools\\DeepSeekHarness\\resources\\runtime\\cli\\bin\\dsh.cmd',
-    'C:\\Program Files\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd',
-    path.join(
-      os.homedir(),
-      'AppData',
-      'Local',
-      'Programs',
-      'DeepSeek Harness',
-      'resources',
-      'runtime',
-      'cli',
-      'bin',
-      'dsh.cmd'
-    ),
-  ];
+  const home = os.homedir();
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          'D:\\Tools\\DeepSeekHarness\\resources\\runtime\\cli\\bin\\dsh.cmd',
+          'C:\\Program Files\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd',
+          path.join(
+            home,
+            'AppData',
+            'Local',
+            'Programs',
+            'DeepSeek Harness',
+            'resources',
+            'runtime',
+            'cli',
+            'bin',
+            'dsh.cmd'
+          ),
+        ]
+      : process.platform === 'darwin'
+      ? [
+          '/Applications/DeepSeek Harness.app/Contents/Resources/runtime/cli/bin/dsh',
+          path.join(home, 'Applications', 'DeepSeek Harness.app', 'Contents', 'Resources', 'runtime', 'cli', 'bin', 'dsh'),
+          '/opt/homebrew/bin/dsh',
+          '/usr/local/bin/dsh',
+        ]
+      : [
+          '/opt/DeepSeekHarness/resources/runtime/cli/bin/dsh',
+          '/usr/local/bin/dsh',
+          path.join(home, '.local', 'bin', 'dsh'),
+        ];
+
   return resolveExecutable(
     ['dsh', 'deepseek'],
     settings.customPaths.dsh,
@@ -57,7 +73,6 @@ async function discoverDshModels(
     if (match[1]) detected.add(match[1]);
   }
 
-  // Always include standard DeepSeek official models when dsh is installed
   const defaults: Array<{ id: string; name: string }> = [
     { id: 'deepseek-flash', name: 'DeepSeek Flash' },
     { id: 'deepseek-chat', name: 'DeepSeek Chat' },
@@ -76,7 +91,7 @@ async function discoverDshModels(
       displayName: known ? known.name : id,
       provider: 'deepseek',
       backend: 'dsh',
-      backendLabel: 'DeepSeek Harness',
+      backendLabel: 'DeepSeek',
       available: true,
     });
   }
@@ -89,7 +104,7 @@ async function discoverDshModels(
         displayName: d.name,
         provider: 'deepseek',
         backend: 'dsh',
-        backendLabel: 'DeepSeek Harness',
+        backendLabel: 'DeepSeek',
         available: true,
       });
     }
@@ -139,9 +154,7 @@ export const deepseekAdapter: CliAdapter = {
         binaryPath: binary,
         version: ver.stdout.trim() || undefined,
         modelCount: models.length,
-        note: hasApiKey
-          ? undefined
-          : 'headless 模式需配置 DEEPSEEK_API_KEY（可在设置中填写）',
+        note: hasApiKey ? undefined : '需配置 DEEPSEEK_API_KEY',
       },
       models,
     };

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useConformists } from './hooks/useConformists';
 import { TopBar } from './components/TopBar';
 import { RosterPanel } from './components/RosterPanel';
@@ -8,6 +8,20 @@ import { ChatPanel } from './components/ChatPanel';
 import { QuotaDrawer } from './components/QuotaDrawer';
 import { StreamDrawer } from './components/StreamDrawer';
 import { SettingsModal } from './components/SettingsModal';
+import { NewProjectModal } from './components/NewProjectModal';
+
+function getInitialTheme(): 'dark' | 'light' {
+  try {
+    const saved = localStorage.getItem('theconformists-theme');
+    if (saved === 'light' || saved === 'dark') return saved;
+    if (window.matchMedia?.('(prefers-color-scheme: light)').matches) {
+      return 'light';
+    }
+  } catch {
+    // ignore
+  }
+  return 'dark';
+}
 
 export default function App() {
   const {
@@ -16,6 +30,9 @@ export default function App() {
     refreshing,
     refreshAll,
     refreshQuotas,
+    createProject,
+    selectProject,
+    deleteProject,
     updateSettings,
     setOrchestrator,
     addExecutor,
@@ -28,34 +45,45 @@ export default function App() {
     resetSession,
   } = useConformists();
 
+  const [theme, setTheme] = useState<'dark' | 'light'>(getInitialTheme);
   const [quotaOpen, setQuotaOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [newProjectOpen, setNewProjectOpen] = useState(false);
   const [inspectedAgentId, setInspectedAgentId] = useState<string | null>(null);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', theme);
+    try {
+      localStorage.setItem('theconformists-theme', theme);
+    } catch {
+      // ignore
+    }
+  }, [theme]);
 
   const inspectedAgent = useMemo(() => {
     if (!snapshot || !inspectedAgentId) return null;
     if (snapshot.orchestrator?.id === inspectedAgentId) {
       return snapshot.orchestrator;
     }
-    return (
-      snapshot.executors.find((e) => e.id === inspectedAgentId) || null
-    );
+    return snapshot.executors.find((e) => e.id === inspectedAgentId) || null;
   }, [snapshot, inspectedAgentId]);
 
   if (!snapshot) {
     return (
-      <div className="flex h-full items-center justify-center bg-[#090B10] text-xs text-slate-400">
-        正在探测本地 AI CLI 与额度...
+      <div className="flex h-full items-center justify-center bg-[var(--bg)] text-xs text-[var(--text-3)]">
+        加载中...
       </div>
     );
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden bg-[#090B10]">
+    <div className="flex h-full flex-col overflow-hidden bg-[var(--bg)]">
       <TopBar
         snapshot={snapshot}
         connected={connected}
         refreshing={refreshing}
+        theme={theme}
+        onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
         onRefresh={refreshAll}
         onOpenQuotas={() => setQuotaOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
@@ -65,11 +93,13 @@ export default function App() {
       <main className="flex min-h-0 flex-1 overflow-hidden">
         <RosterPanel
           snapshot={snapshot}
+          onSelectProject={selectProject}
+          onDeleteProject={deleteProject}
+          onOpenNewProject={() => setNewProjectOpen(true)}
           onSetOrchestrator={(modelKey) => setOrchestrator(modelKey)}
           onAddExecutor={(modelKey) => addExecutor(modelKey)}
           onUpdateExecutor={updateExecutor}
           onRemoveExecutor={removeExecutor}
-          onInspectAgent={setInspectedAgentId}
         />
 
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -91,6 +121,14 @@ export default function App() {
           onReset={resetSession}
         />
       </main>
+
+      <NewProjectModal
+        open={newProjectOpen}
+        defaultWorkspaceDir={snapshot.settings.workspaceDir}
+        geminiMountedDirs={snapshot.geminiWebMountedDirs}
+        onCreate={createProject}
+        onClose={() => setNewProjectOpen(false)}
+      />
 
       <QuotaDrawer
         open={quotaOpen}

@@ -13,6 +13,24 @@ export type CliBackendId =
   | 'claude-cli'
   | 'dsh';
 
+export type ExecutionMode = 'local' | 'cloud';
+
+export interface CloudConfig {
+  agyProject?: string;
+  codexEnvId?: string;
+}
+
+export interface ProjectSummary {
+  id: string;
+  name: string;
+  executionMode: ExecutionMode;
+  workspaceDir: string;
+  cloudConfig?: CloudConfig;
+  agentCount: number;
+  isRunning: boolean;
+  updatedAt: string;
+}
+
 export interface ModelOption {
   /** Unique composite key: `${backend}:${modelId}` */
   key: string;
@@ -172,6 +190,9 @@ export interface ActiveLink {
 
 export interface AppSnapshot {
   settings: AppSettings;
+  projects: ProjectSummary[];
+  activeProjectId: string;
+  activeProject: ProjectSummary | null;
   providers: ProviderStatus[];
   models: ModelOption[];
   quotas: QuotaBucket[];
@@ -183,4 +204,5 @@ export interface AppSnapshot {
   activeLinks: ActiveLink[];
   isRunning: boolean;
   geminiWebMountedDirs: string[];
+  platform: string;
 }

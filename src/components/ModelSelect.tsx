@@ -26,17 +26,13 @@ export function ModelSelect({
     <select
       value={value}
       onChange={(e) => onChange(e.target.value)}
-      className={`w-full rounded-md border border-[#252D3F] bg-[#0B0E14] px-2.5 py-1.5 text-xs text-slate-200 outline-none transition-colors hover:border-[#37435E] focus:border-blue-500/70 ${className}`}
+      className={`w-full rounded border border-[var(--border)] bg-[var(--inset)] px-2 py-1 text-xs text-[var(--text)] outline-none transition hover:border-[var(--border-strong)] focus:border-[var(--accent)] ${className}`}
     >
       {grouped.length === 0 && <option value="">无可用模型</option>}
       {grouped.map((g) => (
-        <optgroup key={g.provider} label={g.label} className="bg-[#0F1219] text-slate-400">
+        <optgroup key={g.provider} label={g.label}>
           {g.items.map((m) => (
-            <option
-              key={m.key}
-              value={m.key}
-              className="bg-[#0F1219] text-slate-100"
-            >
+            <option key={m.key} value={m.key}>
               {m.displayName} · {m.backendLabel}
             </option>
           ))}

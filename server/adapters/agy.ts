@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import type {
@@ -12,18 +11,35 @@ import {
   attachAbort,
   createLineParser,
   execCapture,
-  needsShell,
   resolveExecutable,
+  spawnSafe,
   type CliAdapter,
   type RunTurnParams,
   type RunTurnResult,
 } from './base.js';
 
 export function findAgyBinary(settings: AppSettings): string | undefined {
-  const candidates = [
-    path.join(os.homedir(), 'AppData', 'Local', 'agy', 'bin', 'agy.exe'),
-    path.join(os.homedir(), '.gemini', 'antigravity', 'bin', 'agy.exe'),
-  ];
+  const home = os.homedir();
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          path.join(home, 'AppData', 'Local', 'agy', 'bin', 'agy.exe'),
+          path.join(home, '.gemini', 'antigravity', 'bin', 'agy.exe'),
+        ]
+      : process.platform === 'darwin'
+      ? [
+          path.join(home, '.gemini', 'antigravity', 'bin', 'agy'),
+          path.join(home, 'Library', 'Application Support', 'agy', 'bin', 'agy'),
+          '/Applications/Antigravity.app/Contents/Resources/bin/agy',
+          '/opt/homebrew/bin/agy',
+          '/usr/local/bin/agy',
+        ]
+      : [
+          path.join(home, '.gemini', 'antigravity', 'bin', 'agy'),
+          path.join(home, '.local', 'bin', 'agy'),
+          '/usr/local/bin/agy',
+        ];
+
   return resolveExecutable(['agy'], settings.customPaths.agy, candidates);
 }
 
@@ -57,7 +73,7 @@ async function fetchAgyModels(
       backend,
       backendLabel,
       available: true,
-      tags: backend === 'agy-remote' ? ['remote'] : ['local'],
+      tags: backend === 'agy-remote' ? ['cloud'] : ['local'],
     });
   }
   return models;
@@ -65,7 +81,7 @@ async function fetchAgyModels(
 
 function makeAgyAdapter(remote: boolean): CliAdapter {
   const backend: CliBackendId = remote ? 'agy-remote' : 'agy';
-  const backendLabel = remote ? 'AGY Remote' : 'AGY CLI';
+  const backendLabel = remote ? 'AGY Cloud' : 'AGY CLI';
 
   return {
     backend,
@@ -113,6 +129,7 @@ function makeAgyAdapter(remote: boolean): CliAdapter {
         return { text: '', error: 'agy CLI 未安装或路径无效' };
       }
 
+      const useCloud = remote || params.executionMode === 'cloud';
       const args = [
         '-p',
         params.prompt,
@@ -129,8 +146,11 @@ function makeAgyAdapter(remote: boolean): CliAdapter {
         args.push('--mode', 'accept-edits');
       }
 
-      if (remote) {
+      if (useCloud) {
         args.push('--remote-agent');
+        if (params.cloudConfig?.agyProject?.trim()) {
+          args.push('--project', params.cloudConfig.agyProject.trim());
+        }
       }
 
       if (params.sessionId) {
@@ -138,12 +158,9 @@ function makeAgyAdapter(remote: boolean): CliAdapter {
       }
 
       return new Promise((resolve) => {
-        const useShell = needsShell(binary);
-        const child = spawn(useShell ? `"${binary}"` : binary, args, {
+        const child = spawnSafe(binary, args, {
           cwd: params.cwd,
           env: process.env,
-          shell: useShell,
-          windowsHide: true,
         });
 
         const detachAbort = attachAbort(child, params.signal);
@@ -211,7 +228,7 @@ function makeAgyAdapter(remote: boolean): CliAdapter {
               }
             }
           } catch {
-            // Non-JSON diagnostic line
+            // ignore non-json
           }
         });
 

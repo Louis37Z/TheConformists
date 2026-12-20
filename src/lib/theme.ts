@@ -6,42 +6,42 @@ export const PROVIDER_META: Record<
     label: string;
     color: string;
     dot: string;
-    badge: string;
-    border: string;
     bar: string;
+    border: string;
+    pill: string;
   }
 > = {
   gemini: {
     label: 'Gemini',
     color: '#3B82F6',
     dot: 'bg-blue-500',
-    badge: 'bg-blue-500/12 text-blue-400 border-blue-500/25',
-    border: 'border-l-blue-500',
     bar: 'bg-blue-500',
+    border: 'border-l-blue-500',
+    pill: 'bg-blue-500/12 text-blue-500',
   },
   gpt: {
     label: 'GPT',
     color: '#10B981',
     dot: 'bg-emerald-500',
-    badge: 'bg-emerald-500/12 text-emerald-400 border-emerald-500/25',
-    border: 'border-l-emerald-500',
     bar: 'bg-emerald-500',
+    border: 'border-l-emerald-500',
+    pill: 'bg-emerald-500/12 text-emerald-500',
   },
   claude: {
     label: 'Claude',
     color: '#F59E0B',
     dot: 'bg-amber-500',
-    badge: 'bg-amber-500/12 text-amber-400 border-amber-500/25',
-    border: 'border-l-amber-500',
     bar: 'bg-amber-500',
+    border: 'border-l-amber-500',
+    pill: 'bg-amber-500/12 text-amber-500',
   },
   deepseek: {
     label: 'DeepSeek',
-    color: '#818CF8',
-    dot: 'bg-indigo-400',
-    badge: 'bg-indigo-500/12 text-indigo-300 border-indigo-500/25',
-    border: 'border-l-indigo-400',
-    bar: 'bg-indigo-400',
+    color: '#6366F1',
+    dot: 'bg-indigo-500',
+    bar: 'bg-indigo-500',
+    border: 'border-l-indigo-500',
+    pill: 'bg-indigo-500/12 text-indigo-500',
   },
 };
 
@@ -49,57 +49,39 @@ export const STATUS_META: Record<
   AgentStatus,
   { label: string; dot: string; text: string; pulse?: boolean }
 > = {
-  idle: { label: '待命', dot: 'bg-slate-500', text: 'text-slate-400' },
+  idle: { label: '待命', dot: 'bg-slate-400', text: 'text-[var(--text-3)]' },
   planning: {
     label: '统筹中',
-    dot: 'bg-blue-400',
-    text: 'text-blue-400',
+    dot: 'bg-blue-500',
+    text: 'text-blue-500',
     pulse: true,
   },
   running: {
     label: '执行中',
-    dot: 'bg-emerald-400',
-    text: 'text-emerald-400',
+    dot: 'bg-emerald-500',
+    text: 'text-emerald-500',
     pulse: true,
   },
   waiting: {
     label: '等待',
-    dot: 'bg-amber-400',
-    text: 'text-amber-400',
+    dot: 'bg-amber-500',
+    text: 'text-amber-500',
     pulse: true,
   },
-  done: { label: '完成', dot: 'bg-teal-400', text: 'text-teal-400' },
-  error: { label: '异常', dot: 'bg-rose-500', text: 'text-rose-400' },
+  done: { label: '完成', dot: 'bg-teal-500', text: 'text-teal-500' },
+  error: { label: '异常', dot: 'bg-rose-500', text: 'text-rose-500' },
 };
 
 export const BUS_KIND_META: Record<
   BusMessageKind,
-  { label: string; badge: string }
+  { label: string; pill: string }
 > = {
-  dispatch: {
-    label: '派发',
-    badge: 'bg-blue-500/15 text-blue-300 border-blue-500/25',
-  },
-  peer: {
-    label: '互传',
-    badge: 'bg-violet-500/15 text-violet-300 border-violet-500/25',
-  },
-  progress: {
-    label: '进度',
-    badge: 'bg-cyan-500/15 text-cyan-300 border-cyan-500/25',
-  },
-  result: {
-    label: '回报',
-    badge: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/25',
-  },
-  handoff: {
-    label: '交接',
-    badge: 'bg-amber-500/15 text-amber-300 border-amber-500/25',
-  },
-  system: {
-    label: '系统',
-    badge: 'bg-slate-500/15 text-slate-300 border-slate-500/25',
-  },
+  dispatch: { label: '派发', pill: 'bg-blue-500/12 text-blue-500' },
+  peer: { label: '互传', pill: 'bg-violet-500/12 text-violet-500' },
+  progress: { label: '进度', pill: 'bg-cyan-500/12 text-cyan-500' },
+  result: { label: '回报', pill: 'bg-emerald-500/12 text-emerald-500' },
+  handoff: { label: '交接', pill: 'bg-amber-500/12 text-amber-500' },
+  system: { label: '系统', pill: 'bg-slate-500/12 text-slate-500' },
 };
 
 export function formatTime(iso: string): string {

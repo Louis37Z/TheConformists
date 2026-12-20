@@ -1,6 +1,6 @@
 {
   "name": "the-conformists",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -8,7 +8,8 @@
     "dev:server": "tsx watch server/index.ts",
     "dev:client": "vite",
     "build": "tsc -p tsconfig.json && vite build && tsc -p tsconfig.server.json",
-    "start": "node dist-server/server/index.js"
+    "start": "node dist-server/server/index.js --open",
+    "package": "node scripts/package-release.mjs"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -18,7 +19,7 @@
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.1.8",
-    "@types/cors": "^2.8.18",
+    "@types/cors": "^2.8.5",
     "@types/express": "^5.0.2",
     "@types/node": "^22.15.29",
     "@types/react": "^19.1.6",

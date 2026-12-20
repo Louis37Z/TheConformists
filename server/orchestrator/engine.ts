@@ -1,5 +1,6 @@
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import type {
   ActiveLink,
@@ -9,16 +10,24 @@ import type {
   AppSnapshot,
   BusMessage,
   BusMessageKind,
-  ChatMessage,
+  CloudConfig,
+  ExecutionMode,
   ModelOption,
   PlannedTask,
+  ProjectSummary,
   ProviderId,
   ProviderStatus,
   QuotaBucket,
 } from '../../shared/types.js';
 import { discoverAll, getAdapter } from '../adapters/registry.js';
 import { collectAllQuotas, recordSessionUsage } from '../quota.js';
-import { loadSettings, saveSettings } from '../store.js';
+import {
+  loadProjectsState,
+  loadSettings,
+  saveProjectsState,
+  saveSettings,
+  type StoredProject,
+} from '../store.js';
 import {
   buildExecutorPreamble,
   buildOrchestratorPreamble,
@@ -39,21 +48,20 @@ export class ConformistsEngine extends EventEmitter {
   private quotas: QuotaBucket[] = [];
   private geminiWebMountedDirs: string[] = [];
 
-  private orchestrator: AgentInstance | null = null;
-  private executors: AgentInstance[] = [];
-  private tasks: PlannedTask[] = [];
-  private bus: BusMessage[] = [];
-  private chat: ChatMessage[] = [];
+  private projects: StoredProject[] = [];
+  private activeProjectId = '';
   private activeLinks: ActiveLink[] = [];
 
   private abortControllers = new Map<string, AbortController>();
-  private runningAgents = new Set<string>();
+  private runningByProject = new Map<string, Set<string>>();
   private coordinationRound = 0;
   private pendingPeerQueue: Array<{
+    projectId: string;
     from: AgentInstance;
     to: AgentInstance;
     message: string;
   }> = [];
+  private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor() {
     super();
@@ -63,56 +71,115 @@ export class ConformistsEngine extends EventEmitter {
   async init(): Promise<void> {
     await this.refreshDiscovery();
     await this.refreshQuotas();
-    this.seedDefaultRosterIfEmpty();
+
+    const saved = loadProjectsState();
+    if (saved && saved.projects.length > 0) {
+      this.projects = saved.projects;
+      this.activeProjectId =
+        saved.projects.some((p) => p.id === saved.activeProjectId)
+          ? saved.activeProjectId
+          : saved.projects[0].id;
+      const active = this.getActiveProject();
+      if (active && active.executionMode === 'local') {
+        this.settings.workspaceDir = active.workspaceDir;
+      }
+    } else {
+      const ws = this.settings.workspaceDir || process.cwd();
+      const folderName = path.basename(ws) || '默认项目';
+      this.createProject({
+        name: folderName,
+        executionMode: 'local',
+        workspaceDir: ws,
+      });
+    }
+
     this.emitSnapshot();
   }
 
-  private seedDefaultRosterIfEmpty(): void {
-    if (this.orchestrator || this.models.length === 0) return;
+  private getActiveProject(): StoredProject {
+    let proj = this.projects.find((p) => p.id === this.activeProjectId);
+    if (!proj) {
+      proj = this.projects[0];
+      if (proj) this.activeProjectId = proj.id;
+    }
+    return proj;
+  }
 
-    // Pick a strong default orchestrator (prefer Orchestrator or Neon or GPT-6.3 or first)
-    const orchModel =
-      this.models.find((m) => m.modelId.includes('orchestrator')) ||
-      this.models.find((m) => m.modelId.includes('neon-high')) ||
-      this.models.find((m) => m.backend === 'codex') ||
-      this.models[0];
+  private getProjectById(id: string): StoredProject | undefined {
+    return this.projects.find((p) => p.id === id);
+  }
 
-    if (orchModel) {
-      this.orchestrator = this.createAgentInstance(
+  private schedulePersistProjects(): void {
+    if (this.saveTimer) clearTimeout(this.saveTimer);
+    this.saveTimer = setTimeout(() => {
+      saveProjectsState({
+        activeProjectId: this.activeProjectId,
+        projects: this.projects,
+      });
+    }, 350);
+  }
+
+  private seedDefaultRosterForProject(
+    project: StoredProject,
+    executionMode: ExecutionMode
+  ): void {
+    if (this.models.length === 0) return;
+
+    const preferredOrch =
+      executionMode === 'cloud'
+        ? this.models.find(
+            (m) => m.backend === 'agy-remote' && m.modelId.includes('orchestrator')
+          ) ||
+          this.models.find((m) => m.backend === 'agy-remote') ||
+          this.models.find((m) => m.backend === 'codex') ||
+          this.models[0]
+        : this.models.find(
+            (m) => m.backend === 'agy' && m.modelId.includes('orchestrator')
+          ) ||
+          this.models.find((m) => m.modelId.includes('neon-high')) ||
+          this.models.find((m) => m.backend === 'codex') ||
+          this.models[0];
+
+    if (preferredOrch) {
+      project.orchestrator = this.createAgentInstance(
         'orch-1',
         '统筹中枢',
         'orchestrator',
-        orchModel
+        preferredOrch
       );
     }
 
-    // Seed up to 3 diverse executors across available providers
     const picked: ModelOption[] = [];
-    const preferredChecks: Array<(m: ModelOption) => boolean> = [
-      (m) => m.backend === 'codex' && m.modelId.includes('6.3'),
-      (m) => m.provider === 'claude' && m.modelId.includes('sonnet'),
-      (m) => m.provider === 'deepseek',
-      (m) => m.provider === 'gemini' && m.backend === 'agy' && m.key !== orchModel?.key,
-    ];
+    const checks: Array<(m: ModelOption) => boolean> =
+      executionMode === 'cloud'
+        ? [
+            (m) => m.backend === 'codex' && m.modelId.includes('6.3'),
+            (m) => m.backend === 'agy-remote' && m.provider === 'claude',
+            (m) => m.backend === 'gemini-web',
+          ]
+        : [
+            (m) => m.backend === 'codex' && m.modelId.includes('6.3'),
+            (m) => m.backend === 'agy' && m.provider === 'claude' && m.modelId.includes('sonnet'),
+            (m) => m.provider === 'deepseek',
+            (m) => m.provider === 'gemini' && m.backend === 'agy' && m.key !== preferredOrch?.key,
+          ];
 
-    for (const check of preferredChecks) {
+    for (const check of checks) {
       const found = this.models.find(
         (m) => check(m) && !picked.some((p) => p.key === m.key)
       );
       if (found && picked.length < 3) picked.push(found);
     }
 
-    const defaultNames = ['执行者 A', '执行者 B', '执行者 C'];
-    picked.forEach((m, idx) => {
-      this.executors.push(
-        this.createAgentInstance(
-          `exec-${idx + 1}`,
-          defaultNames[idx] || `执行者 ${idx + 1}`,
-          'executor',
-          m
-        )
-      );
-    });
+    const names = ['执行者 A', '执行者 B', '执行者 C'];
+    project.executors = picked.map((m, idx) =>
+      this.createAgentInstance(
+        `exec-${idx + 1}`,
+        names[idx] || `执行者 ${idx + 1}`,
+        'executor',
+        m
+      )
+    );
   }
 
   private createAgentInstance(
@@ -141,57 +208,85 @@ export class ConformistsEngine extends EventEmitter {
     };
   }
 
+  private toSummary(p: StoredProject): ProjectSummary {
+    const runningSet = this.runningByProject.get(p.id);
+    return {
+      id: p.id,
+      name: p.name,
+      executionMode: p.executionMode,
+      workspaceDir: p.workspaceDir,
+      cloudConfig: p.cloudConfig,
+      agentCount: (p.orchestrator ? 1 : 0) + p.executors.length,
+      isRunning: Boolean(runningSet && runningSet.size > 0),
+      updatedAt: p.updatedAt,
+    };
+  }
+
   getSnapshot(): AppSnapshot {
     const now = Date.now();
     this.activeLinks = this.activeLinks.filter((l) => now - l.timestamp < 9000);
+    const active = this.getActiveProject();
+    const activeRunning = active
+      ? this.runningByProject.get(active.id)
+      : undefined;
+
     return {
       settings: {
         ...this.settings,
+        workspaceDir: active?.workspaceDir || this.settings.workspaceDir,
         deepseekApiKey: this.settings.deepseekApiKey ? '••••••••' : '',
       },
+      projects: this.projects.map((p) => this.toSummary(p)),
+      activeProjectId: active?.id || '',
+      activeProject: active ? this.toSummary(active) : null,
       providers: this.providers,
       models: this.models,
       quotas: this.quotas,
-      orchestrator: this.orchestrator,
-      executors: this.executors,
-      tasks: this.tasks,
-      bus: this.bus.slice(-150),
-      chat: this.chat.slice(-100),
+      orchestrator: active?.orchestrator || null,
+      executors: active?.executors || [],
+      tasks: active?.tasks || [],
+      bus: active ? active.bus.slice(-150) : [],
+      chat: active ? active.chat.slice(-100) : [],
       activeLinks: this.activeLinks,
-      isRunning: this.runningAgents.size > 0,
+      isRunning: Boolean(activeRunning && activeRunning.size > 0),
       geminiWebMountedDirs: this.geminiWebMountedDirs,
+      platform: process.platform,
     };
   }
 
   private emitSnapshot(): void {
     this.emit('snapshot', this.getSnapshot());
     this.persistBusFile();
+    this.schedulePersistProjects();
   }
 
   private persistBusFile(): void {
+    const active = this.getActiveProject();
+    if (!active || active.executionMode !== 'local') return;
     try {
-      const dir = path.join(this.settings.workspaceDir, '.conformists');
-      if (!fs.existsSync(this.settings.workspaceDir)) return;
+      if (!fs.existsSync(active.workspaceDir)) return;
+      const dir = path.join(active.workspaceDir, '.conformists');
       fs.mkdirSync(dir, { recursive: true });
       const payload = {
+        project: active.name,
         updatedAt: new Date().toISOString(),
-        orchestrator: this.orchestrator
+        orchestrator: active.orchestrator
           ? {
-              id: this.orchestrator.id,
-              name: this.orchestrator.name,
-              model: this.orchestrator.modelName,
-              status: this.orchestrator.status,
-              progress: this.orchestrator.progressText,
+              id: active.orchestrator.id,
+              name: active.orchestrator.name,
+              model: active.orchestrator.modelName,
+              status: active.orchestrator.status,
+              progress: active.orchestrator.progressText,
             }
           : null,
-        executors: this.executors.map((e) => ({
+        executors: active.executors.map((e) => ({
           id: e.id,
           name: e.name,
           model: e.modelName,
           status: e.status,
           progress: e.progressText,
         })),
-        recentMessages: this.bus.slice(-30),
+        recentMessages: active.bus.slice(-30),
       };
       fs.writeFileSync(
         path.join(dir, 'bus.json'),
@@ -201,6 +296,97 @@ export class ConformistsEngine extends EventEmitter {
     } catch {
       // non-fatal
     }
+  }
+
+  createProject(input: {
+    name: string;
+    executionMode: ExecutionMode;
+    workspaceDir?: string;
+    cloudConfig?: CloudConfig;
+  }): ProjectSummary {
+    const mode: ExecutionMode = input.executionMode === 'cloud' ? 'cloud' : 'local';
+    const ws =
+      mode === 'cloud'
+        ? input.workspaceDir?.trim() || os.homedir()
+        : input.workspaceDir?.trim() || this.settings.workspaceDir || process.cwd();
+
+    const project: StoredProject = {
+      id: uid('proj'),
+      name: input.name.trim() || (mode === 'cloud' ? '云端项目' : path.basename(ws) || '新项目'),
+      executionMode: mode,
+      workspaceDir: ws,
+      cloudConfig: input.cloudConfig,
+      orchestrator: null,
+      executors: [],
+      tasks: [],
+      bus: [],
+      chat: [],
+      updatedAt: new Date().toISOString(),
+    };
+
+    this.seedDefaultRosterForProject(project, mode);
+    this.projects.unshift(project);
+    this.activeProjectId = project.id;
+    if (mode === 'local') {
+      this.settings.workspaceDir = ws;
+      saveSettings(this.settings);
+    }
+    this.emitSnapshot();
+    return this.toSummary(project);
+  }
+
+  selectProject(projectId: string): void {
+    const target = this.getProjectById(projectId);
+    if (!target) throw new Error('项目不存在');
+    this.activeProjectId = target.id;
+    if (target.executionMode === 'local') {
+      this.settings.workspaceDir = target.workspaceDir;
+      saveSettings(this.settings);
+    }
+    this.emitSnapshot();
+  }
+
+  updateProject(
+    projectId: string,
+    patch: {
+      name?: string;
+      executionMode?: ExecutionMode;
+      workspaceDir?: string;
+      cloudConfig?: CloudConfig;
+    }
+  ): void {
+    const target = this.getProjectById(projectId);
+    if (!target) return;
+    if (patch.name !== undefined && patch.name.trim()) {
+      target.name = patch.name.trim();
+    }
+    if (patch.executionMode !== undefined) {
+      target.executionMode = patch.executionMode;
+    }
+    if (patch.workspaceDir !== undefined && patch.workspaceDir.trim()) {
+      target.workspaceDir = patch.workspaceDir.trim();
+      if (target.id === this.activeProjectId) {
+        this.settings.workspaceDir = target.workspaceDir;
+        saveSettings(this.settings);
+      }
+    }
+    if (patch.cloudConfig !== undefined) {
+      target.cloudConfig = patch.cloudConfig;
+    }
+    target.updatedAt = new Date().toISOString();
+    this.emitSnapshot();
+  }
+
+  deleteProject(projectId: string): void {
+    if (this.projects.length <= 1) {
+      throw new Error('至少保留一个项目');
+    }
+    this.stopProject(projectId);
+    this.projects = this.projects.filter((p) => p.id !== projectId);
+    if (this.activeProjectId === projectId) {
+      this.activeProjectId = this.projects[0].id;
+    }
+    this.emitSnapshot();
   }
 
   async refreshDiscovery(): Promise<void> {
@@ -225,33 +411,42 @@ export class ConformistsEngine extends EventEmitter {
         ...(patch.customPaths || {}),
       },
     };
-    // Keep existing secret if UI sent masked dots
     if (patch.deepseekApiKey === '••••••••') {
       next.deepseekApiKey = this.settings.deepseekApiKey;
     }
     this.settings = next;
     saveSettings(next);
+
+    const active = this.getActiveProject();
+    if (active && patch.workspaceDir?.trim()) {
+      active.workspaceDir = patch.workspaceDir.trim();
+      active.updatedAt = new Date().toISOString();
+    }
+
     await this.refreshDiscovery();
     await this.refreshQuotas();
   }
 
   setOrchestrator(modelKey: string, name?: string): void {
+    const active = this.getActiveProject();
     const model = this.models.find((m) => m.key === modelKey);
     if (!model) throw new Error(`Model not found: ${modelKey}`);
-    const prevName = name || this.orchestrator?.name || '统筹中枢';
-    this.orchestrator = this.createAgentInstance(
+    const prevName = name || active.orchestrator?.name || '统筹中枢';
+    active.orchestrator = this.createAgentInstance(
       'orch-1',
       prevName,
       'orchestrator',
       model
     );
+    active.updatedAt = new Date().toISOString();
     this.emitSnapshot();
   }
 
   addExecutor(modelKey: string, name?: string, specialty?: string): AgentInstance {
+    const active = this.getActiveProject();
     const model = this.models.find((m) => m.key === modelKey);
     if (!model) throw new Error(`Model not found: ${modelKey}`);
-    const idx = this.executors.length + 1;
+    const idx = active.executors.length + 1;
     const id = `exec-${Date.now().toString(36).slice(-4)}`;
     const agent = this.createAgentInstance(
       id,
@@ -260,7 +455,8 @@ export class ConformistsEngine extends EventEmitter {
       model,
       specialty?.trim() || undefined
     );
-    this.executors.push(agent);
+    active.executors.push(agent);
+    active.updatedAt = new Date().toISOString();
     this.emitSnapshot();
     return agent;
   }
@@ -269,7 +465,8 @@ export class ConformistsEngine extends EventEmitter {
     id: string,
     patch: { modelKey?: string; name?: string; specialty?: string }
   ): void {
-    const agent = this.executors.find((e) => e.id === id);
+    const active = this.getActiveProject();
+    const agent = active.executors.find((e) => e.id === id);
     if (!agent) return;
     if (patch.name !== undefined) agent.name = patch.name.trim() || agent.name;
     if (patch.specialty !== undefined)
@@ -285,22 +482,28 @@ export class ConformistsEngine extends EventEmitter {
         agent.sessionId = undefined;
       }
     }
+    active.updatedAt = new Date().toISOString();
     this.emitSnapshot();
   }
 
   removeExecutor(id: string): void {
-    this.stopAgent(id);
-    this.executors = this.executors.filter((e) => e.id !== id);
+    const active = this.getActiveProject();
+    this.stopAgent(id, active.id);
+    active.executors = active.executors.filter((e) => e.id !== id);
+    active.updatedAt = new Date().toISOString();
     this.emitSnapshot();
   }
 
-  private getAgentById(id: string): AgentInstance | undefined {
-    if (this.orchestrator && this.orchestrator.id === id) return this.orchestrator;
+  private getAgentById(
+    project: StoredProject,
+    id: string
+  ): AgentInstance | undefined {
+    if (project.orchestrator && project.orchestrator.id === id) {
+      return project.orchestrator;
+    }
     return (
-      this.executors.find((e) => e.id === id) ||
-      this.executors.find(
-        (e) => e.name.toLowerCase() === id.toLowerCase()
-      )
+      project.executors.find((e) => e.id === id) ||
+      project.executors.find((e) => e.name.toLowerCase() === id.toLowerCase())
     );
   }
 
@@ -327,6 +530,7 @@ export class ConformistsEngine extends EventEmitter {
   }
 
   private addBusMessage(
+    project: StoredProject,
     fromId: string,
     fromName: string,
     fromProvider: ProviderId | 'user' | 'system',
@@ -348,8 +552,13 @@ export class ConformistsEngine extends EventEmitter {
       content,
       delivered,
     };
-    this.bus.push(msg);
-    if (fromId !== 'system' && toId !== 'system') {
+    project.bus.push(msg);
+    project.updatedAt = new Date().toISOString();
+    if (
+      project.id === this.activeProjectId &&
+      fromId !== 'system' &&
+      toId !== 'system'
+    ) {
       this.activeLinks.push({
         id: uid('lnk'),
         fromId,
@@ -363,6 +572,7 @@ export class ConformistsEngine extends EventEmitter {
   }
 
   private async runAgentTurn(
+    project: StoredProject,
     agent: AgentInstance,
     prompt: string,
     statusLabel: 'planning' | 'running'
@@ -372,9 +582,16 @@ export class ConformistsEngine extends EventEmitter {
       return { text: '', error: `未找到后端适配器: ${agent.backend}` };
     }
 
+    const ctrlKey = `${project.id}:${agent.id}`;
     const controller = new AbortController();
-    this.abortControllers.set(agent.id, controller);
-    this.runningAgents.add(agent.id);
+    this.abortControllers.set(ctrlKey, controller);
+
+    let runningSet = this.runningByProject.get(project.id);
+    if (!runningSet) {
+      runningSet = new Set();
+      this.runningByProject.set(project.id, runningSet);
+    }
+    runningSet.add(agent.id);
 
     const prevStatus = agent.status;
     agent.status = statusLabel;
@@ -383,6 +600,7 @@ export class ConformistsEngine extends EventEmitter {
       agent.progressText =
         statusLabel === 'planning' ? '正在思考与统筹方案…' : '正在启动任务…';
     }
+    project.updatedAt = new Date().toISOString();
     this.emitSnapshot();
 
     let liveBuffer = '';
@@ -392,7 +610,9 @@ export class ConformistsEngine extends EventEmitter {
       const result = await adapter.runTurn({
         modelId: agent.modelId,
         prompt,
-        cwd: this.settings.workspaceDir,
+        cwd: project.workspaceDir,
+        executionMode: project.executionMode,
+        cloudConfig: project.cloudConfig,
         sessionId: agent.sessionId,
         settings: this.settings,
         signal: controller.signal,
@@ -402,7 +622,10 @@ export class ConformistsEngine extends EventEmitter {
         onToolEvent: (toolSummary) => {
           this.pushStream(agent, 'tool', toolSummary);
           agent.progressText = `执行工具：${toolSummary}`;
-          agent.progressPercent = Math.min(85, Math.max(agent.progressPercent + 6, 30));
+          agent.progressPercent = Math.min(
+            85,
+            Math.max(agent.progressPercent + 6, 30)
+          );
           this.emitSnapshot();
         },
         onSystemEvent: (sysMsg) => {
@@ -414,7 +637,6 @@ export class ConformistsEngine extends EventEmitter {
           liveBuffer += delta;
           this.pushStream(agent, 'text', delta);
 
-          // Live-parse STATUS tags as soon as they close
           const statusMatches = liveBuffer.match(/\[\[STATUS:\s*([^\]]+?)\]\]/gi);
           if (statusMatches && statusMatches.length > 0) {
             const latest = statusMatches[statusMatches.length - 1];
@@ -477,68 +699,74 @@ export class ConformistsEngine extends EventEmitter {
 
       return { text: result.text, error: result.error };
     } finally {
-      this.abortControllers.delete(agent.id);
-      this.runningAgents.delete(agent.id);
+      this.abortControllers.delete(ctrlKey);
+      runningSet.delete(agent.id);
       this.emitSnapshot();
-      // Refresh quotas asynchronously after each turn
       this.refreshQuotas().catch(() => {});
     }
   }
 
-  /**
-   * User talks directly to the Orchestrator to plan or instruct.
-   */
   async sendUserChat(message: string, forceDispatch = false): Promise<void> {
-    if (!this.orchestrator) {
+    const project = this.getActiveProject();
+    if (!project.orchestrator) {
       throw new Error('请先选择统筹模型');
     }
 
     const trimmed = message.trim();
     if (!trimmed) return;
 
-    this.chat.push({
+    project.chat.push({
       id: uid('chat'),
       timestamp: new Date().toISOString(),
       sender: 'user',
       senderName: '你',
       content: trimmed,
     });
+    project.updatedAt = new Date().toISOString();
     this.emitSnapshot();
 
     this.coordinationRound = 0;
     const mode = forceDispatch ? 'dispatch' : 'chat';
     const preamble = buildOrchestratorPreamble(
-      this.orchestrator,
-      this.executors,
+      project.orchestrator,
+      project.executors,
       mode
     );
-    const fullPrompt = `${preamble}\n用户消息：\n${trimmed}`;
+    const envNote =
+      project.executionMode === 'cloud'
+        ? `[环境: 云端模式]`
+        : `[工作区: ${project.workspaceDir}]`;
+    const fullPrompt = `${preamble}\n${envNote}\n用户消息：\n${trimmed}`;
 
-    const res = await this.runAgentTurn(this.orchestrator, fullPrompt, 'planning');
-    await this.handleOrchestratorResponse(res.text, res.error);
+    const res = await this.runAgentTurn(
+      project,
+      project.orchestrator,
+      fullPrompt,
+      'planning'
+    );
+    await this.handleOrchestratorResponse(project, res.text, res.error);
   }
 
-  /**
-   * Trigger the Orchestrator to decompose the discussed plan and dispatch tasks to Executors.
-   */
   async triggerDispatch(extraNote?: string): Promise<void> {
-    if (!this.orchestrator) throw new Error('请先选择统筹模型');
-    if (this.executors.length === 0) throw new Error('请至少添加一个执行模型');
+    const project = this.getActiveProject();
+    if (!project.orchestrator) throw new Error('请先选择统筹模型');
+    if (project.executors.length === 0) throw new Error('请至少添加一个执行模型');
 
     const promptText =
       extraNote?.trim() ||
-      '请根据我们刚刚确定的方案，立即拆解任务并派发给最合适的执行者开始执行。';
+      '请根据已确定的方案，立即拆解任务并派发给对应执行者开始执行。';
     await this.sendUserChat(promptText, true);
   }
 
   private async handleOrchestratorResponse(
+    project: StoredProject,
     rawText: string,
     error?: string
   ): Promise<void> {
-    if (!this.orchestrator) return;
+    if (!project.orchestrator) return;
 
     if (error && !rawText.trim()) {
-      this.chat.push({
+      project.chat.push({
         id: uid('chat'),
         timestamp: new Date().toISOString(),
         sender: 'system',
@@ -553,7 +781,7 @@ export class ConformistsEngine extends EventEmitter {
     const createdTasks: PlannedTask[] = [];
 
     for (const d of parsed.dispatches) {
-      const target = this.getAgentById(d.toId);
+      const target = this.getAgentById(project, d.toId);
       if (!target || target.role !== 'executor') continue;
       const task: PlannedTask = {
         id: uid('task'),
@@ -563,12 +791,13 @@ export class ConformistsEngine extends EventEmitter {
         instruction: d.instruction,
         status: 'pending',
       };
-      this.tasks.push(task);
+      project.tasks.push(task);
       createdTasks.push(task);
       this.addBusMessage(
-        this.orchestrator.id,
-        this.orchestrator.name,
-        this.orchestrator.provider,
+        project,
+        project.orchestrator.id,
+        project.orchestrator.name,
+        project.orchestrator.provider,
         target.id,
         target.name,
         'dispatch',
@@ -576,50 +805,55 @@ export class ConformistsEngine extends EventEmitter {
       );
     }
 
-    // Queue any direct SEND messages from orchestrator to executors
     for (const s of parsed.sends) {
       const targets =
         s.toId.toLowerCase() === 'all'
-          ? this.executors
-          : [this.getAgentById(s.toId)].filter(Boolean) as AgentInstance[];
+          ? project.executors
+          : ([this.getAgentById(project, s.toId)].filter(
+              Boolean
+            ) as AgentInstance[]);
       for (const target of targets) {
         this.addBusMessage(
-          this.orchestrator.id,
-          this.orchestrator.name,
-          this.orchestrator.provider,
+          project,
+          project.orchestrator.id,
+          project.orchestrator.name,
+          project.orchestrator.provider,
           target.id,
           target.name,
           'peer',
           s.message
         );
         this.pendingPeerQueue.push({
-          from: this.orchestrator,
+          projectId: project.id,
+          from: project.orchestrator,
           to: target,
           message: s.message,
         });
       }
     }
 
-    this.chat.push({
+    project.chat.push({
       id: uid('chat'),
       timestamp: new Date().toISOString(),
       sender: 'orchestrator',
-      senderName: this.orchestrator.name,
+      senderName: project.orchestrator.name,
       content: parsed.cleanText || parsed.doneSummary || rawText,
       dispatchedTasks: createdTasks.length > 0 ? createdTasks : undefined,
     });
     this.emitSnapshot();
 
-    // Execute dispatched tasks in parallel!
     if (createdTasks.length > 0) {
-      await this.executeTasks(createdTasks);
-    } else if (this.pendingPeerQueue.length > 0) {
-      await this.drainPeerQueue();
+      await this.executeTasks(project, createdTasks);
+    } else if (this.pendingPeerQueue.some((q) => q.projectId === project.id)) {
+      await this.drainPeerQueue(project);
     }
   }
 
-  private async executeTasks(tasksToRun: PlannedTask[]): Promise<void> {
-    if (!this.orchestrator) return;
+  private async executeTasks(
+    project: StoredProject,
+    tasksToRun: PlannedTask[]
+  ): Promise<void> {
+    if (!project.orchestrator) return;
 
     const reports: Array<{
       agent: AgentInstance;
@@ -630,7 +864,7 @@ export class ConformistsEngine extends EventEmitter {
 
     await Promise.all(
       tasksToRun.map(async (task) => {
-        const agent = this.getAgentById(task.assigneeId);
+        const agent = this.getAgentById(project, task.assigneeId);
         if (!agent) return;
 
         task.status = 'running';
@@ -641,22 +875,27 @@ export class ConformistsEngine extends EventEmitter {
 
         const preamble = buildExecutorPreamble(
           agent,
-          this.orchestrator,
-          this.executors
+          project.orchestrator,
+          project.executors
         );
-        const prompt = `${preamble}\n来自统筹者 ${this.orchestrator!.name} 的任务【${task.title}】：\n${task.instruction}`;
+        const prompt = `${preamble}\n来自统筹者 ${project.orchestrator!.name} 的任务【${task.title}】：\n${task.instruction}`;
 
-        const res = await this.runAgentTurn(agent, prompt, 'running');
+        const res = await this.runAgentTurn(project, agent, prompt, 'running');
         const parsed = parseDirectives(res.text);
 
-        // Route inter-AI SEND messages emitted by this executor
         for (const s of parsed.sends) {
           const targets =
             s.toId.toLowerCase() === 'all'
-              ? [this.orchestrator!, ...this.executors.filter((e) => e.id !== agent.id)]
-              : [this.getAgentById(s.toId)].filter(Boolean) as AgentInstance[];
+              ? [
+                  project.orchestrator!,
+                  ...project.executors.filter((e) => e.id !== agent.id),
+                ]
+              : ([this.getAgentById(project, s.toId)].filter(
+                  Boolean
+                ) as AgentInstance[]);
           for (const target of targets) {
             this.addBusMessage(
+              project,
               agent.id,
               agent.name,
               agent.provider,
@@ -667,6 +906,7 @@ export class ConformistsEngine extends EventEmitter {
             );
             if (target.role === 'executor') {
               this.pendingPeerQueue.push({
+                projectId: project.id,
                 from: agent,
                 to: target,
                 message: s.message,
@@ -685,11 +925,12 @@ export class ConformistsEngine extends EventEmitter {
         agent.currentTask = undefined;
 
         this.addBusMessage(
+          project,
           agent.id,
           agent.name,
           agent.provider,
-          this.orchestrator!.id,
-          this.orchestrator!.name,
+          project.orchestrator!.id,
+          project.orchestrator!.name,
           'result',
           `【${task.title}】${summary}`
         );
@@ -698,16 +939,14 @@ export class ConformistsEngine extends EventEmitter {
       })
     );
 
-    // Deliver any inter-AI peer messages that were queued during execution
-    if (this.pendingPeerQueue.length > 0) {
-      await this.drainPeerQueue();
+    if (this.pendingPeerQueue.some((q) => q.projectId === project.id)) {
+      await this.drainPeerQueue(project);
     }
 
-    // Feed execution results back to Orchestrator for autonomous coordination
     if (
       this.settings.autoOrchestrate &&
       this.coordinationRound < this.settings.maxCoordinationRounds &&
-      this.orchestrator
+      project.orchestrator
     ) {
       this.coordinationRound += 1;
       const summaryBlock = reports
@@ -717,15 +956,15 @@ export class ConformistsEngine extends EventEmitter {
         )
         .join('\n');
 
-      const recentPeer = this.bus
+      const recentPeer = project.bus
         .slice(-8)
         .filter((b) => b.kind === 'peer')
         .map((b) => `- ${b.fromName} → ${b.toName}：${b.content}`)
         .join('\n');
 
       const preamble = buildOrchestratorPreamble(
-        this.orchestrator,
-        this.executors,
+        project.orchestrator,
+        project.executors,
         'coordinate'
       );
       const coordPrompt = [
@@ -737,35 +976,45 @@ export class ConformistsEngine extends EventEmitter {
       ].join('\n');
 
       const nextRes = await this.runAgentTurn(
-        this.orchestrator,
+        project,
+        project.orchestrator,
         coordPrompt,
         'planning'
       );
-      await this.handleOrchestratorResponse(nextRes.text, nextRes.error);
+      await this.handleOrchestratorResponse(project, nextRes.text, nextRes.error);
     }
   }
 
-  private async drainPeerQueue(): Promise<void> {
+  private async drainPeerQueue(project: StoredProject): Promise<void> {
     let safety = 0;
-    while (this.pendingPeerQueue.length > 0 && safety < 8) {
+    while (
+      this.pendingPeerQueue.some((q) => q.projectId === project.id) &&
+      safety < 8
+    ) {
       safety += 1;
-      const batch = this.pendingPeerQueue.splice(0, this.pendingPeerQueue.length);
+      const batch = this.pendingPeerQueue.filter(
+        (q) => q.projectId === project.id
+      );
+      this.pendingPeerQueue = this.pendingPeerQueue.filter(
+        (q) => q.projectId !== project.id
+      );
 
       await Promise.all(
         batch.map(async ({ from, to, message }) => {
           const preamble = buildExecutorPreamble(
             to,
-            this.orchestrator,
-            this.executors
+            project.orchestrator,
+            project.executors
           );
           const prompt = `${preamble}\n来自伙伴 ${from.name} (${from.id}) 的消息：\n${message}\n\n请简明处理或回复。`;
-          const res = await this.runAgentTurn(to, prompt, 'running');
+          const res = await this.runAgentTurn(project, to, prompt, 'running');
           const parsed = parseDirectives(res.text);
 
           for (const s of parsed.sends) {
-            const target = this.getAgentById(s.toId);
+            const target = this.getAgentById(project, s.toId);
             if (target) {
               this.addBusMessage(
+                project,
                 to.id,
                 to.name,
                 to.provider,
@@ -776,6 +1025,7 @@ export class ConformistsEngine extends EventEmitter {
               );
               if (target.role === 'executor' && safety < 4) {
                 this.pendingPeerQueue.push({
+                  projectId: project.id,
                   from: to,
                   to: target,
                   message: s.message,
@@ -786,13 +1036,15 @@ export class ConformistsEngine extends EventEmitter {
 
           if (parsed.cleanText && parsed.sends.length === 0) {
             this.addBusMessage(
+              project,
               to.id,
               to.name,
               to.provider,
               from.id,
               from.name,
               'peer',
-              extractNaturalSummary(parsed.cleanText) || parsed.cleanText.slice(0, 140)
+              extractNaturalSummary(parsed.cleanText) ||
+                parsed.cleanText.slice(0, 140)
             );
           }
         })
@@ -800,24 +1052,25 @@ export class ConformistsEngine extends EventEmitter {
     }
   }
 
-  /**
-   * Allow the user to inject a direct message to a specific AI or broadcast to all AIs on the bus.
-   */
   async sendDirectBusMessage(toId: string, content: string): Promise<void> {
+    const project = this.getActiveProject();
     const trimmed = content.trim();
     if (!trimmed) return;
 
     const targets =
       toId === 'all'
         ? [
-            ...(this.orchestrator ? [this.orchestrator] : []),
-            ...this.executors,
+            ...(project.orchestrator ? [project.orchestrator] : []),
+            ...project.executors,
           ]
-        : [this.getAgentById(toId)].filter(Boolean) as AgentInstance[];
+        : ([this.getAgentById(project, toId)].filter(
+            Boolean
+          ) as AgentInstance[]);
 
     if (targets.length === 0) return;
 
     this.addBusMessage(
+      project,
       'user',
       '你',
       'user',
@@ -831,9 +1084,14 @@ export class ConformistsEngine extends EventEmitter {
       targets.map(async (target) => {
         const preamble =
           target.role === 'orchestrator'
-            ? buildOrchestratorPreamble(target, this.executors, 'coordinate')
-            : buildExecutorPreamble(target, this.orchestrator, this.executors);
+            ? buildOrchestratorPreamble(target, project.executors, 'coordinate')
+            : buildExecutorPreamble(
+                target,
+                project.orchestrator,
+                project.executors
+              );
         const res = await this.runAgentTurn(
+          project,
           target,
           `${preamble}\n用户通过总线发来消息：\n${trimmed}`,
           target.role === 'orchestrator' ? 'planning' : 'running'
@@ -841,26 +1099,34 @@ export class ConformistsEngine extends EventEmitter {
         const parsed = parseDirectives(res.text);
         if (parsed.cleanText || parsed.doneSummary) {
           this.addBusMessage(
+            project,
             target.id,
             target.name,
             target.provider,
             'user',
             '你',
             'progress',
-            parsed.doneSummary || extractNaturalSummary(parsed.cleanText) || parsed.cleanText.slice(0, 180)
+            parsed.doneSummary ||
+              extractNaturalSummary(parsed.cleanText) ||
+              parsed.cleanText.slice(0, 180)
           );
         }
       })
     );
   }
 
-  stopAgent(id: string): void {
-    const ctrl = this.abortControllers.get(id);
+  stopAgent(id: string, projectId?: string): void {
+    const project = projectId
+      ? this.getProjectById(projectId)
+      : this.getActiveProject();
+    if (!project) return;
+    const ctrlKey = `${project.id}:${id}`;
+    const ctrl = this.abortControllers.get(ctrlKey);
     if (ctrl) {
       ctrl.abort();
-      this.abortControllers.delete(id);
+      this.abortControllers.delete(ctrlKey);
     }
-    const agent = this.getAgentById(id);
+    const agent = this.getAgentById(project, id);
     if (agent && (agent.status === 'running' || agent.status === 'planning')) {
       agent.status = 'idle';
       agent.progressText = '已中止';
@@ -868,17 +1134,26 @@ export class ConformistsEngine extends EventEmitter {
     this.emitSnapshot();
   }
 
-  stopAll(): void {
-    for (const [, ctrl] of this.abortControllers) {
-      ctrl.abort();
+  stopProject(projectId?: string): void {
+    const project = projectId
+      ? this.getProjectById(projectId)
+      : this.getActiveProject();
+    if (!project) return;
+
+    for (const [k, ctrl] of this.abortControllers.entries()) {
+      if (k.startsWith(`${project.id}:`)) {
+        ctrl.abort();
+        this.abortControllers.delete(k);
+      }
     }
-    this.abortControllers.clear();
-    this.pendingPeerQueue = [];
-    if (this.orchestrator) {
-      this.orchestrator.status = 'idle';
-      this.orchestrator.progressText = '已中止';
+    this.pendingPeerQueue = this.pendingPeerQueue.filter(
+      (q) => q.projectId !== project.id
+    );
+    if (project.orchestrator) {
+      project.orchestrator.status = 'idle';
+      project.orchestrator.progressText = '已中止';
     }
-    for (const e of this.executors) {
+    for (const e of project.executors) {
       if (e.status === 'running' || e.status === 'planning') {
         e.status = 'idle';
         e.progressText = '已中止';
@@ -888,19 +1163,20 @@ export class ConformistsEngine extends EventEmitter {
   }
 
   resetSession(): void {
-    this.stopAll();
-    this.tasks = [];
-    this.bus = [];
-    this.chat = [];
+    const project = this.getActiveProject();
+    this.stopProject(project.id);
+    project.tasks = [];
+    project.bus = [];
+    project.chat = [];
     this.activeLinks = [];
-    if (this.orchestrator) {
-      this.orchestrator.sessionId = undefined;
-      this.orchestrator.status = 'idle';
-      this.orchestrator.progressText = '待命中';
-      this.orchestrator.progressPercent = 0;
-      this.orchestrator.stream = [];
+    if (project.orchestrator) {
+      project.orchestrator.sessionId = undefined;
+      project.orchestrator.status = 'idle';
+      project.orchestrator.progressText = '待命中';
+      project.orchestrator.progressPercent = 0;
+      project.orchestrator.stream = [];
     }
-    for (const e of this.executors) {
+    for (const e of project.executors) {
       e.sessionId = undefined;
       e.status = 'idle';
       e.progressText = '待命中';
@@ -908,6 +1184,7 @@ export class ConformistsEngine extends EventEmitter {
       e.currentTask = undefined;
       e.stream = [];
     }
+    project.updatedAt = new Date().toISOString();
     this.emitSnapshot();
   }
 }
