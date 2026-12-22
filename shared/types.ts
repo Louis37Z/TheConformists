@@ -115,6 +115,10 @@ export interface AgentInstance {
   progressPercent: number;
   sessionId?: string;
   currentTask?: string;
+  /** ISO time the current turn started; unset while not running */
+  startedAt?: string;
+  /** Reply text of the turn in progress, with directives stripped. Never persisted. */
+  liveText?: string;
   lastUpdatedAt: string;
   tokensUsed: {
     input: number;
@@ -151,7 +155,7 @@ export interface PlannedTask {
   assigneeName: string;
   title: string;
   instruction: string;
-  status: 'pending' | 'running' | 'done' | 'error';
+  status: 'pending' | 'running' | 'done' | 'error' | 'cancelled';
   summary?: string;
 }
 
@@ -161,8 +165,13 @@ export interface ChatMessage {
   sender: 'user' | 'orchestrator' | 'system';
   senderName: string;
   content: string;
+  /** Only for system messages; defaults to 'error' */
+  level?: 'info' | 'error';
   dispatchedTasks?: PlannedTask[];
 }
+
+/** Shown in place of a stored API key; sending it back leaves the key unchanged */
+export const SECRET_MASK = '••••••••';
 
 export interface AppSettings {
   workspaceDir: string;
@@ -189,6 +198,10 @@ export interface ActiveLink {
 }
 
 export interface AppSnapshot {
+  /** Monotonic across server restarts; lets the client drop out-of-order snapshots */
+  rev: number;
+  /** CLI / model detection is in progress */
+  discovering: boolean;
   settings: AppSettings;
   projects: ProjectSummary[];
   activeProjectId: string;

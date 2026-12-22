@@ -229,9 +229,9 @@ export const codexAdapter: CliAdapter = {
               ev.item.type === 'agent_message' &&
               typeof ev.item.text === 'string'
             ) {
-              const text = ev.item.text;
-              fullText += (fullText ? '\n' : '') + text;
-              params.onTextDelta?.(text);
+              const delta = (fullText ? '\n' : '') + ev.item.text;
+              fullText += delta;
+              params.onTextDelta?.(delta);
             }
           }
           if (ev.type === 'turn.completed' && ev.usage) {

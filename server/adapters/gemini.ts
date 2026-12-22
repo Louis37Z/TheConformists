@@ -134,9 +134,8 @@ export const geminiCliAdapter: CliAdapter = {
       return { text: '', error: 'Gemini CLI 未安装' };
     }
 
+    // Prompt over stdin, for the same .cmd reason as the Claude adapter.
     const args = [
-      '-p',
-      params.prompt,
       '-m',
       params.modelId,
       '--output-format',
@@ -156,11 +155,30 @@ export const geminiCliAdapter: CliAdapter = {
       let fullText = '';
       let stderrBuf = '';
       let errorMsg: string | undefined;
+      let usage: RunTurnResult['usage'];
 
       const parser = createLineParser((line) => {
         try {
           const ev = JSON.parse(line);
-          if (typeof ev.content === 'string') {
+          // The stream echoes our own prompt back as a user message. Taking it as
+          // output would execute the directive examples in the preamble.
+          if (ev.role === 'user') return;
+          if (ev.type === 'tool_use') {
+            params.onToolEvent?.(String(ev.tool_name || ev.name || 'tool'));
+          } else if (
+            (ev.type === 'error' && ev.severity !== 'warning') ||
+            (ev.type === 'result' && ev.status === 'error')
+          ) {
+            errorMsg = ev.message || ev.error?.message || 'Gemini CLI error';
+          } else if (ev.type === 'result' && ev.stats) {
+            const inp = ev.stats.input_tokens || 0;
+            const out = ev.stats.output_tokens || 0;
+            usage = {
+              inputTokens: inp,
+              outputTokens: out,
+              totalTokens: ev.stats.total_tokens || inp + out,
+            };
+          } else if (typeof ev.content === 'string') {
             fullText += ev.content;
             params.onTextDelta?.(ev.content);
           } else if (typeof ev.response === 'string') {
@@ -189,8 +207,10 @@ export const geminiCliAdapter: CliAdapter = {
         if (!errorMsg && code !== 0 && !fullText.trim()) {
           errorMsg = stderrBuf.trim() || `gemini exited with code ${code}`;
         }
-        resolve({ text: fullText, error: errorMsg });
+        resolve({ text: fullText, usage, error: errorMsg });
       });
+
+      child.stdin?.end(params.prompt);
     });
   },
 };
@@ -275,8 +295,6 @@ export const geminiWebAdapter: CliAdapter = {
         cleanup();
         resolve({ text: '', error: '已取消等待网页端响应' });
       };
-      params.signal?.addEventListener('abort', onAbort, { once: true });
-
       const interval = setInterval(() => {
         if (done) return;
         if (fs.existsSync(outboxFile)) {
@@ -286,13 +304,16 @@ export const geminiWebAdapter: CliAdapter = {
               done = true;
               cleanup();
               params.onTextDelta?.(content);
-              resolve({ text: content, sessionId: taskId });
+              resolve({ text: content });
             }
           } catch {
             // retry
           }
         }
       }, 1500);
+
+      if (params.signal?.aborted) onAbort();
+      else params.signal?.addEventListener('abort', onAbort, { once: true });
     });
   },
 };

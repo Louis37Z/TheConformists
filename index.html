@@ -4,12 +4,25 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>TheConformists</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap"
-      rel="stylesheet"
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23182420'/%3E%3Cpath d='M9 8v16M9 12h9M9 20h9' stroke='%23fff' stroke-width='2.5' stroke-linecap='round'/%3E%3Ccircle cx='21.5' cy='12' r='3' fill='%23fff'/%3E%3Ccircle cx='21.5' cy='20' r='3' fill='%23fff'/%3E%3C/svg%3E"
     />
+    <script>
+      // Set before first paint, so a light-theme user never sees a dark flash.
+      (function () {
+        var saved = null;
+        try {
+          saved = localStorage.getItem('theconformists-theme');
+        } catch (e) {}
+        document.documentElement.dataset.theme =
+          saved === 'light' || saved === 'dark'
+            ? saved
+            : matchMedia('(prefers-color-scheme: light)').matches
+            ? 'light'
+            : 'dark';
+      })();
+    </script>
   </head>
   <body class="antialiased">
     <div id="root"></div>

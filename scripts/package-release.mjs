@@ -38,7 +38,7 @@ const runtimePkg = {
     start: 'node dist-server/server/index.js --open',
   },
   dependencies: {
-    cors: pkg.dependencies.cors,
+    'cross-spawn': pkg.dependencies['cross-spawn'],
     express: pkg.dependencies.express,
     ws: pkg.dependencies.ws,
   },

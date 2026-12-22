@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process';
+import crossSpawn from 'cross-spawn';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -132,12 +133,6 @@ export function resolveExecutable(
   return undefined;
 }
 
-export function needsShell(binaryPath: string): boolean {
-  if (process.platform !== 'win32') return false;
-  const lower = binaryPath.toLowerCase();
-  return lower.endsWith('.cmd') || lower.endsWith('.bat');
-}
-
 export function spawnSafe(
   binary: string,
   args: string[],
@@ -149,24 +144,37 @@ export function spawnSafe(
   const safeCwd =
     options.cwd && fs.existsSync(options.cwd) ? options.cwd : os.homedir();
 
-  if (needsShell(binary)) {
-    return spawn(
-      process.env.ComSpec || 'cmd.exe',
-      ['/d', '/s', '/c', binary, ...args],
-      {
-        cwd: safeCwd,
-        env: options.env ?? process.env,
-        shell: false,
-        windowsHide: true,
-      }
-    );
-  }
-  return spawn(binary, args, {
+  // cross-spawn quotes .cmd / .bat shims correctly, including paths with spaces.
+  const child = crossSpawn(binary, args, {
     cwd: safeCwd,
     env: options.env ?? process.env,
-    shell: false,
     windowsHide: true,
   });
+
+  // Decode as a stream: a multi-byte character (any Chinese text) can be split
+  // across two chunks, and decoding chunks one by one would garble it.
+  child.stdout?.setEncoding('utf8');
+  child.stderr?.setEncoding('utf8');
+  // A CLI that exits before reading its prompt makes this pipe emit EPIPE,
+  // which would otherwise take the whole server down.
+  child.stdin?.on('error', () => {});
+  return child;
+}
+
+/** Terminate a CLI. On Windows the shell wrapper's children must go too. */
+function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
+  try {
+    if (process.platform === 'win32' && child.pid) {
+      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore',
+      }).on('error', () => child.kill(signal));
+    } else {
+      child.kill(signal);
+    }
+  } catch {
+    // already gone
+  }
 }
 
 export function execCapture(
@@ -193,11 +201,7 @@ export function execCapture(
       ? setTimeout(() => {
           if (!settled) {
             settled = true;
-            try {
-              child.kill('SIGTERM');
-            } catch {
-              // ignore
-            }
+            killTree(child, 'SIGTERM');
             resolve({ stdout, stderr: stderr + '\nTimed out', code: -1 });
           }
         }, options.timeoutMs)
@@ -241,18 +245,13 @@ export function attachAbort(
 ): () => void {
   if (!signal) return () => {};
   const onAbort = () => {
-    try {
-      child.kill('SIGTERM');
-      setTimeout(() => {
-        try {
-          if (!child.killed) child.kill('SIGKILL');
-        } catch {
-          // ignore
-        }
-      }, 1500);
-    } catch {
-      // ignore
-    }
+    killTree(child, 'SIGTERM');
+    // `child.killed` only says a signal was sent, so check for an actual exit.
+    setTimeout(() => {
+      if (child.exitCode === null && child.signalCode === null) {
+        killTree(child, 'SIGKILL');
+      }
+    }, 1500).unref();
   };
   if (signal.aborted) {
     onAbort();

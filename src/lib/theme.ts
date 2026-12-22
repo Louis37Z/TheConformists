@@ -1,88 +1,46 @@
-import type { AgentStatus, BusMessageKind, ProviderId } from '../../shared/types';
-
-export const PROVIDER_META: Record<
-  ProviderId,
-  {
-    label: string;
-    color: string;
-    dot: string;
-    bar: string;
-    border: string;
-    pill: string;
-  }
-> = {
-  gemini: {
-    label: 'Gemini',
-    color: '#3B82F6',
-    dot: 'bg-blue-500',
-    bar: 'bg-blue-500',
-    border: 'border-l-blue-500',
-    pill: 'bg-blue-500/12 text-blue-500',
-  },
-  gpt: {
-    label: 'GPT',
-    color: '#10B981',
-    dot: 'bg-emerald-500',
-    bar: 'bg-emerald-500',
-    border: 'border-l-emerald-500',
-    pill: 'bg-emerald-500/12 text-emerald-500',
-  },
-  claude: {
-    label: 'Claude',
-    color: '#F59E0B',
-    dot: 'bg-amber-500',
-    bar: 'bg-amber-500',
-    border: 'border-l-amber-500',
-    pill: 'bg-amber-500/12 text-amber-500',
-  },
-  deepseek: {
-    label: 'DeepSeek',
-    color: '#6366F1',
-    dot: 'bg-indigo-500',
-    bar: 'bg-indigo-500',
-    border: 'border-l-indigo-500',
-    pill: 'bg-indigo-500/12 text-indigo-500',
-  },
-};
-
-export const STATUS_META: Record<
+import type {
   AgentStatus,
-  { label: string; dot: string; text: string; pulse?: boolean }
-> = {
-  idle: { label: '待命', dot: 'bg-slate-400', text: 'text-[var(--text-3)]' },
-  planning: {
-    label: '统筹中',
-    dot: 'bg-blue-500',
-    text: 'text-blue-500',
-    pulse: true,
-  },
-  running: {
-    label: '执行中',
-    dot: 'bg-emerald-500',
-    text: 'text-emerald-500',
-    pulse: true,
-  },
-  waiting: {
-    label: '等待',
-    dot: 'bg-amber-500',
-    text: 'text-amber-500',
-    pulse: true,
-  },
-  done: { label: '完成', dot: 'bg-teal-500', text: 'text-teal-500' },
-  error: { label: '异常', dot: 'bg-rose-500', text: 'text-rose-500' },
+  BusMessageKind,
+  PlannedTask,
+  ProviderId,
+} from '../../shared/types';
+
+export const PROVIDER_META: Record<ProviderId, { label: string; color: string }> = {
+  gemini: { label: 'Gemini', color: 'var(--gemini)' },
+  gpt: { label: 'GPT', color: 'var(--gpt)' },
+  claude: { label: 'Claude', color: 'var(--claude)' },
+  deepseek: { label: 'DeepSeek', color: 'var(--deepseek)' },
 };
 
-export const BUS_KIND_META: Record<
-  BusMessageKind,
-  { label: string; pill: string }
-> = {
-  dispatch: { label: '派发', pill: 'bg-blue-500/12 text-blue-500' },
-  peer: { label: '互传', pill: 'bg-violet-500/12 text-violet-500' },
-  progress: { label: '进度', pill: 'bg-cyan-500/12 text-cyan-500' },
-  result: { label: '回报', pill: 'bg-emerald-500/12 text-emerald-500' },
-  handoff: { label: '交接', pill: 'bg-amber-500/12 text-amber-500' },
-  system: { label: '系统', pill: 'bg-slate-500/12 text-slate-500' },
+export const STATUS_LABEL: Record<AgentStatus, string> = {
+  idle: '待命',
+  planning: '统筹中',
+  running: '执行中',
+  waiting: '等待中',
+  done: '已完成',
+  error: '出错',
 };
+
+export const TASK_STATUS_LABEL: Record<PlannedTask['status'], string> = {
+  pending: '排队中',
+  running: '执行中',
+  done: '已完成',
+  error: '失败',
+  cancelled: '已中止',
+};
+
+export const BUS_KIND_LABEL: Record<BusMessageKind, string> = {
+  dispatch: '派发',
+  peer: '互传',
+  progress: '回复',
+  result: '回报',
+  handoff: '交接',
+  system: '系统',
+};
+
+export function isBusy(status: AgentStatus): boolean {
+  return status === 'running' || status === 'planning';
+}
 
 export function formatTime(iso: string): string {
   try {
@@ -91,7 +49,6 @@ export function formatTime(iso: string): string {
       hour12: false,
       hour: '2-digit',
       minute: '2-digit',
-      second: '2-digit',
     });
   } catch {
     return '';
@@ -101,13 +58,15 @@ export function formatTime(iso: string): string {
 export function formatResetCountdown(iso?: string): string {
   if (!iso) return '';
   const diff = new Date(iso).getTime() - Date.now();
-  if (!Number.isFinite(diff) || diff <= 0) return '已重置';
+  // Some CLIs report a phrase ("in 2 hours") rather than a date.
+  if (!Number.isFinite(diff)) return iso;
+  if (diff <= 0) return '已重置';
   const mins = Math.floor(diff / 60000);
   const hrs = Math.floor(mins / 60);
   const days = Math.floor(hrs / 24);
-  if (days > 0) return `${days}d ${hrs % 24}h 后重置`;
-  if (hrs > 0) return `${hrs}h ${mins % 60}m 后重置`;
-  return `${mins}m 后重置`;
+  if (days > 0) return `${days} 天 ${hrs % 24} 小时后重置`;
+  if (hrs > 0) return `${hrs} 小时 ${mins % 60} 分后重置`;
+  return `${mins} 分钟后重置`;
 }
 
 export function formatTokens(n: number): string {
@@ -117,8 +76,26 @@ export function formatTokens(n: number): string {
   return String(n);
 }
 
-export function quotaColorClass(remaining: number): string {
-  if (remaining <= 15) return 'bg-rose-500';
-  if (remaining <= 40) return 'bg-amber-500';
-  return 'bg-emerald-500';
+export function formatElapsed(startedAt: string | undefined, now: number): string {
+  if (!startedAt) return '';
+  const s = Math.max(0, Math.floor((now - new Date(startedAt).getTime()) / 1000));
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return s >= 3600
+    ? `${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`
+    : `${Math.floor(s / 60)}:${pad(s % 60)}`;
+}
+
+/** Bar colour by what is left: only a low quota deserves attention. */
+export function quotaColor(remaining: number): string {
+  if (remaining <= 15) return 'var(--danger)';
+  if (remaining <= 40) return 'var(--warn)';
+  return 'var(--ink-2)';
+}
+
+export function shortPath(dir: string): string {
+  return dir.split(/[\\/]/).filter(Boolean).slice(-2).join('/') || dir;
+}
+
+export function baseName(dir: string): string {
+  return dir.split(/[\\/]/).filter(Boolean).pop() ?? '';
 }

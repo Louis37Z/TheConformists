@@ -1,0 +1,28 @@
+appId: com.theconformists.desktop
+productName: TheConformists
+directories:
+  output: release
+  buildResources: desktop
+files:
+  - dist/**
+  - dist-server/**
+  - desktop/preload.cjs
+  - desktop/icon.png
+  - package.json
+electronLanguages: [zh-CN, en-US]
+npmRebuild: false
+publish: null
+win:
+  icon: desktop/icon.png
+  target: [nsis, portable]
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  artifactName: TheConformists-Setup-${version}-${arch}.${ext}
+portable:
+  artifactName: TheConformists-Portable-${version}-${arch}.${ext}
+linux:
+  icon: desktop/icon.png
+  category: Development
+  target: [AppImage]
+  artifactName: TheConformists-${version}-${arch}.${ext}
