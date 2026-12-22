@@ -5,7 +5,9 @@ interface ModelSelectProps {
   models: ModelOption[];
   value: string;
   onChange: (modelKey: string) => void;
-  className?: string;
+  /** Name to show if the selected model is no longer detected */
+  fallbackName?: string;
+  disabled?: boolean;
 }
 
 const GROUP_ORDER: ProviderId[] = ['gemini', 'gpt', 'claude', 'deepseek'];
@@ -14,30 +16,37 @@ export function ModelSelect({
   models,
   value,
   onChange,
-  className = '',
+  fallbackName,
+  disabled,
 }: ModelSelectProps) {
-  const grouped = GROUP_ORDER.map((provider) => ({
-    provider,
-    label: PROVIDER_META[provider].label,
-    items: models.filter((m) => m.provider === provider),
-  })).filter((g) => g.items.length > 0);
+  const missing = !models.some((m) => m.key === value);
 
   return (
     <select
       value={value}
+      disabled={disabled}
       onChange={(e) => onChange(e.target.value)}
-      className={`w-full rounded border border-[var(--border)] bg-[var(--inset)] px-2 py-1 text-xs text-[var(--text)] outline-none transition hover:border-[var(--border-strong)] focus:border-[var(--accent)] ${className}`}
+      className="field"
     >
-      {grouped.length === 0 && <option value="">无可用模型</option>}
-      {grouped.map((g) => (
-        <optgroup key={g.provider} label={g.label}>
-          {g.items.map((m) => (
-            <option key={m.key} value={m.key}>
-              {m.displayName} · {m.backendLabel}
-            </option>
-          ))}
-        </optgroup>
-      ))}
+      {missing && (
+        <option value={value} disabled>
+          {value ? `${fallbackName ?? value}（未检测到）` : '选择模型'}
+        </option>
+      )}
+      {GROUP_ORDER.map((provider) => {
+        const items = models.filter((m) => m.provider === provider);
+        return (
+          items.length > 0 && (
+            <optgroup key={provider} label={PROVIDER_META[provider].label}>
+              {items.map((m) => (
+                <option key={m.key} value={m.key}>
+                  {m.displayName} · {m.backendLabel}
+                </option>
+              ))}
+            </optgroup>
+          )
+        );
+      })}
     </select>
   );
 }

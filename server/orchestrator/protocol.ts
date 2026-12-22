@@ -15,12 +15,99 @@ export interface ParsedDirectives {
   cleanText: string;
 }
 
+const DIRECTIVE_START = /\[\[\s*(STATUS|DISPATCH|SEND|DONE)\b/gi;
+
+interface RawDirective {
+  kind: 'STATUS' | 'DISPATCH' | 'SEND' | 'DONE';
+  body: string;
+  start: number;
+  end: number;
+}
+
+/**
+ * Locate `[[KIND ...]]` blocks. Task instructions routinely contain code such as
+ * `a[b[0]]`, so the closing `]]` is found by balancing brackets; when they never
+ * balance (a stray `[` in prose) the first `]]` closes the block instead.
+ */
+function scanDirectives(raw: string): {
+  found: RawDirective[];
+  /** Index of a directive that has started but not finished streaming, or -1 */
+  openAt: number;
+} {
+  const found: RawDirective[] = [];
+  const re = new RegExp(DIRECTIVE_START.source, 'gi');
+  let openAt = -1;
+  let m: RegExpExecArray | null;
+
+  while ((m = re.exec(raw)) !== null) {
+    const bodyStart = re.lastIndex;
+    const nextRe = new RegExp(DIRECTIVE_START.source, 'gi');
+    nextRe.lastIndex = bodyStart;
+    const limit = nextRe.exec(raw)?.index ?? raw.length;
+
+    let depth = 2;
+    let end = -1;
+    for (let i = bodyStart; i < limit; i++) {
+      if (raw[i] === '[') depth += 1;
+      else if (raw[i] === ']' && --depth === 0) {
+        // The block's own `]]` is adjacent; otherwise a stray `]` closed it.
+        if (raw[i - 1] === ']') end = i + 1;
+        break;
+      }
+    }
+    if (end === -1) {
+      const first = raw.indexOf(']]', bodyStart);
+      if (first !== -1 && first < limit) end = first + 2;
+    }
+    if (end === -1) {
+      if (limit === raw.length) openAt = m.index;
+      continue;
+    }
+
+    found.push({
+      kind: m[1].toUpperCase() as RawDirective['kind'],
+      body: raw.slice(bodyStart, end - 2),
+      start: m.index,
+      end,
+    });
+    re.lastIndex = end;
+  }
+  return { found, openAt };
+}
+
+function stripDirectives(raw: string, hideUnfinished: boolean): string {
+  const { found, openAt } = scanDirectives(raw);
+  let out = '';
+  let pos = 0;
+  for (const d of found) {
+    out += raw.slice(pos, d.start);
+    pos = d.end;
+  }
+  out += raw.slice(pos, hideUnfinished && openAt >= pos ? openAt : undefined);
+  if (hideUnfinished) out = out.replace(/\[\[?\s*[A-Z]*$/i, '');
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/** Reply text that is safe to show while it is still streaming in. */
+export function visibleText(raw: string): string {
+  return stripDirectives(raw, true);
+}
+
+/** Most recent finished STATUS directive, if any. */
+export function latestStatus(
+  raw: string
+): ParsedDirectives['statuses'][number] | undefined {
+  // Only the tail matters, and this runs on every streamed token.
+  return parseDirectives(raw.slice(-2000)).statuses.at(-1);
+}
+
 /**
  * Parses lightweight structured directives emitted by agents:
  *   [[STATUS: 正在分析路由结构 | 40]]
  *   [[DISPATCH to=exec-1 | title=实现后端接口: 请完成...]]
  *   [[SEND to=exec-2: 接口字段已确定为 {ok, data}]]
  *   [[DONE: 已完成接口实现并通过类型检查]]
+ * Full-width colons and bars are accepted, since models writing Chinese use them.
  */
 export function parseDirectives(raw: string): ParsedDirectives {
   const statuses: ParsedDirectives['statuses'] = [];
@@ -28,60 +115,44 @@ export function parseDirectives(raw: string): ParsedDirectives {
   const sends: ParsedDirectives['sends'] = [];
   let doneSummary: string | undefined;
 
-  const statusRe = /\[\[STATUS:\s*([^\]]+?)\]\]/gi;
-  let m: RegExpExecArray | null;
-  while ((m = statusRe.exec(raw)) !== null) {
-    const inner = m[1].trim();
-    const pipeIdx = inner.lastIndexOf('|');
-    if (pipeIdx !== -1) {
-      const text = inner.slice(0, pipeIdx).trim();
-      const pct = Number(inner.slice(pipeIdx + 1).replace('%', '').trim());
+  for (const { kind, body } of scanDirectives(raw).found) {
+    if (kind === 'STATUS') {
+      const m = body.match(/^\s*[:：]\s*([\s\S]*?)(?:\s*[|｜]\s*(\d+(?:\.\d+)?)\s*[%％]?)?\s*$/);
+      if (!m || !m[1].trim()) continue;
       statuses.push({
-        text,
-        percent: Number.isFinite(pct)
-          ? Math.max(0, Math.min(100, Math.round(pct)))
-          : undefined,
+        text: m[1].trim(),
+        percent:
+          m[2] === undefined
+            ? undefined
+            : Math.max(0, Math.min(100, Math.round(Number(m[2])))),
       });
+    } else if (kind === 'DISPATCH') {
+      const m = body.match(
+        /^\s*to\s*=\s*"?([^\s|｜:："]+)"?\s*(?:[|｜]\s*title\s*=\s*([^:：\n]+?)\s*)?[:：]\s*([\s\S]*)$/i
+      );
+      if (m && m[3].trim()) {
+        dispatches.push({
+          toId: m[1],
+          title: m[2]?.trim() || '执行任务',
+          instruction: m[3].trim(),
+        });
+      }
+    } else if (kind === 'SEND') {
+      const m = body.match(/^\s*to\s*=\s*"?([^\s:："]+)"?\s*[:：]\s*([\s\S]*)$/i);
+      if (m && m[2].trim()) sends.push({ toId: m[1], message: m[2].trim() });
     } else {
-      statuses.push({ text: inner });
+      const summary = body.replace(/^\s*[:：]\s*/, '').trim();
+      if (summary) doneSummary = summary;
     }
   }
 
-  const dispatchRe =
-    /\[\[DISPATCH\s+to=([^\s|\]:]+)(?:\s*\|\s*title=([^\]:]+))?:\s*([\s\S]*?)\]\]/gi;
-  while ((m = dispatchRe.exec(raw)) !== null) {
-    const toId = m[1].trim();
-    const title = (m[2] || '执行任务').trim();
-    const instruction = m[3].trim();
-    if (toId && instruction) {
-      dispatches.push({ toId, title, instruction });
-    }
-  }
-
-  const sendRe = /\[\[SEND\s+to=([^\s\]:]+):\s*([\s\S]*?)\]\]/gi;
-  while ((m = sendRe.exec(raw)) !== null) {
-    const toId = m[1].trim();
-    const message = m[2].trim();
-    if (toId && message) {
-      sends.push({ toId, message });
-    }
-  }
-
-  const doneRe = /\[\[DONE:\s*([\s\S]*?)\]\]/gi;
-  while ((m = doneRe.exec(raw)) !== null) {
-    const summary = m[1].trim();
-    if (summary) doneSummary = summary;
-  }
-
-  const cleanText = raw
-    .replace(statusRe, '')
-    .replace(dispatchRe, '')
-    .replace(sendRe, '')
-    .replace(doneRe, '')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
-
-  return { statuses, dispatches, sends, doneSummary, cleanText };
+  return {
+    statuses,
+    dispatches,
+    sends,
+    doneSummary,
+    cleanText: stripDirectives(raw, false),
+  };
 }
 
 export function buildOrchestratorPreamble(
@@ -156,19 +227,22 @@ export function buildExecutorPreamble(
   ].join('\n');
 }
 
+/** One line that stands for a whole reply: its first line of prose. */
 export function extractNaturalSummary(text: string): string {
-  const cleaned = text
-    .replace(/\[\[(STATUS|DISPATCH|SEND|DONE)[\s\S]*?\]\]/gi, '')
-    .replace(/```[\s\S]*?```/g, '[代码]')
-    .replace(/[#>*`]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const line = visibleText(text)
+    .replace(/```[\s\S]*?(```|$)/g, '')
+    .split('\n')
+    .map((l) =>
+      l
+        .replace(/^\s*(#{1,6}|>|[-*+]|\d+[.)])\s+/, '')
+        .replace(/\*\*|`/g, '')
+        .trim()
+    )
+    .find((l) => /[\p{L}\p{N}]/u.test(l));
+  if (!line) return '';
 
-  if (!cleaned) return '';
-  if (cleaned.length <= 72) return cleaned;
-  const firstSentence = cleaned.split(/[。！？.!?\n]/)[0]?.trim();
-  if (firstSentence && firstSentence.length >= 8 && firstSentence.length <= 80) {
-    return firstSentence;
-  }
-  return cleaned.slice(0, 72) + '…';
+  const plain = line.replace(/[:：]$/, '');
+  if (plain.length <= 72) return plain;
+  const sentence = plain.match(/^.{8,80}?[。！？]/)?.[0];
+  return sentence ?? plain.slice(0, 72) + '…';
 }

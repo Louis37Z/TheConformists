@@ -1,88 +1,312 @@
-@import "tailwindcss";
+@import '@fontsource-variable/instrument-sans/wght.css';
+@import '@fontsource-variable/jetbrains-mono/wght.css';
+@import 'tailwindcss';
 
+/*
+ * Colour carries one meaning here: which vendor an agent runs on. Status is told
+ * by icon and wording, and the chrome is neutral, so the two never compete.
+ * Red (failure) and amber (running low) are the only exceptions.
+ */
 :root,
 [data-theme='dark'] {
-  --bg: #0a0c10;
-  --panel: #0f1218;
-  --surface: #141821;
-  --surface-hover: #1a202d;
-  --inset: #0b0e14;
-  --border: #202634;
-  --border-strong: #313b52;
-  --text: #e7eaf0;
-  --text-2: #9ba5b8;
-  --text-3: #647086;
-  --accent: #3b82f6;
-  --accent-hover: #2563eb;
-  --track: #1d2332;
-  --node-fill: #131824;
-  --link-idle: #242d40;
-  --scroll-thumb: #252d40;
+  --bg: #0f1312;
+  --panel: #151a18;
+  --raised: #1c2220;
+  --hover: #232a27;
+  --line: #28302d;
+  --line-strong: #3d4844;
+  --ink: #e9eeec;
+  --ink-2: #a9b4af;
+  --ink-3: #7f8b86;
+  --invert: #101513;
+  --danger: #f07a72;
+  --warn: #dba64a;
+  --gemini: #6ea3ff;
+  --gpt: #3fc59b;
+  --claude: #f0925f;
+  --deepseek: #b08cff;
+  --shadow: 0 16px 48px rgb(0 0 0 / 0.5);
   color-scheme: dark;
 }
 
 [data-theme='light'] {
-  --bg: #f6f7f9;
+  --bg: #f2f5f4;
   --panel: #ffffff;
-  --surface: #f9fafb;
-  --surface-hover: #f1f3f7;
-  --inset: #f2f4f7;
-  --border: #e3e6ee;
-  --border-strong: #c9d0de;
-  --text: #111827;
-  --text-2: #4b5563;
-  --text-3: #8a94a6;
-  --accent: #2563eb;
-  --accent-hover: #1d4ed8;
-  --track: #e5e9f0;
-  --node-fill: #ffffff;
-  --link-idle: #d5dbe7;
-  --scroll-thumb: #cfd6e3;
+  --raised: #f4f7f6;
+  --hover: #e9eeec;
+  --line: #dde4e1;
+  --line-strong: #b9c4bf;
+  --ink: #182420;
+  --ink-2: #4b5a54;
+  --ink-3: #697771;
+  --invert: #ffffff;
+  --danger: #c23a33;
+  --warn: #96660b;
+  --gemini: #2563d9;
+  --gpt: #0c7a59;
+  --claude: #b9501c;
+  --deepseek: #7440dc;
+  --shadow: 0 16px 48px rgb(24 36 32 / 0.18);
   color-scheme: light;
 }
 
-@layer base {
-  * {
-    box-sizing: border-box;
-  }
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-raised: var(--raised);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-invert: var(--invert);
+  --color-danger: var(--danger);
+  --color-warn: var(--warn);
 
+  --font-sans: 'Instrument Sans Variable', -apple-system, BlinkMacSystemFont,
+    'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC',
+    sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, SFMono-Regular, Menlo,
+    Consolas, 'PingFang SC', 'Microsoft YaHei', monospace;
+
+  --text-2xs: 11px;
+  --text-2xs--line-height: 16px;
+  --text-xs: 12px;
+  --text-xs--line-height: 18px;
+  --text-sm: 13px;
+  --text-sm--line-height: 20px;
+  --text-base: 14px;
+  --text-base--line-height: 23px;
+}
+
+@layer base {
   html,
   body,
   #root {
     height: 100%;
-    margin: 0;
-    padding: 0;
     overflow: hidden;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC',
-      'Microsoft YaHei', sans-serif;
-    background-color: var(--bg);
-    color: var(--text);
+  }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 13px;
+    line-height: 20px;
+  }
+  button:not(:disabled),
+  select:not(:disabled),
+  summary {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ink);
+    outline-offset: 1px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--line-strong) transparent;
+  }
+  ::selection {
+    background: color-mix(in srgb, var(--ink) 22%, transparent);
+  }
+}
+
+@layer components {
+  .field {
+    width: 100%;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--panel);
+    padding: 6px 10px;
+    color: var(--ink);
+    transition: border-color 0.12s;
+  }
+  .field::placeholder {
+    color: var(--ink-3);
+  }
+  .field:hover:not(:disabled) {
+    border-color: var(--line-strong);
+  }
+  .field:focus {
+    outline: none;
+    border-color: var(--ink);
+  }
+  .field:disabled {
+    opacity: 0.55;
   }
 
-  .font-mono {
-    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas,
-      monospace;
+  /* Dialogs and side sheets are native <dialog>s: focus trap, Esc and inert
+     background come with the element. */
+  dialog.sheet {
+    margin: auto;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    background: var(--panel);
+    color: var(--ink);
+    box-shadow: var(--shadow);
+    padding: 0;
+    max-width: calc(100vw - 24px);
+    max-height: min(760px, calc(100dvh - 32px));
+    overflow: hidden;
+  }
+  dialog.sheet[open] {
+    display: flex;
+    flex-direction: column;
+    animation: rise 0.16s ease-out;
+  }
+  dialog.sheet[data-side] {
+    margin: 0 0 0 auto;
+    height: 100dvh;
+    max-height: none;
+    border-width: 0 0 0 1px;
+    border-radius: 0;
+  }
+  dialog.sheet[data-side][open] {
+    animation-name: slide;
+  }
+  dialog.sheet::backdrop {
+    background: rgb(8 12 10 / 0.5);
+  }
+
+  .toasts {
+    inset: 64px 0 auto 0;
+    margin: 0 auto;
+    border: 0;
+    background: none;
+    padding: 0 12px;
+    overflow: visible;
+  }
+
+  /* Markdown from the orchestrator */
+  .prose-chat {
+    font-size: 14px;
+    line-height: 1.7;
+    overflow-wrap: anywhere;
+  }
+  .prose-chat > * + * {
+    margin-top: 0.7em;
+  }
+  .prose-chat :is(h1, h2, h3, h4) {
+    font-weight: 650;
+    font-size: 15px;
+    margin-top: 1.2em;
+  }
+  .prose-chat > :first-child {
+    margin-top: 0;
+  }
+  .prose-chat ul {
+    list-style: disc;
+    padding-left: 1.4em;
+  }
+  .prose-chat ol {
+    list-style: decimal;
+    padding-left: 1.6em;
+  }
+  .prose-chat li + li {
+    margin-top: 0.25em;
+  }
+  .prose-chat li::marker {
+    color: var(--ink-3);
+  }
+  .prose-chat a {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+  .prose-chat code {
+    font-family: var(--font-mono);
+    font-size: 0.87em;
+    background: var(--hover);
+    border-radius: 4px;
+    padding: 0.12em 0.36em;
+  }
+  .prose-chat pre {
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 12px 14px;
+    overflow-x: auto;
+    line-height: 1.55;
+  }
+  .prose-chat pre code {
+    background: none;
+    padding: 0;
+    overflow-wrap: normal;
+  }
+  .prose-chat blockquote {
+    border-left: 2px solid var(--line-strong);
+    padding-left: 12px;
+    color: var(--ink-2);
+  }
+  .prose-chat .table-wrap {
+    overflow-x: auto;
+  }
+  .prose-chat :is(th, td) {
+    border-bottom: 1px solid var(--line);
+    padding: 5px 14px 5px 0;
+    text-align: left;
+    vertical-align: top;
+  }
+  .prose-chat hr {
+    border-color: var(--line);
   }
 }
 
-::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+/* The wire between the orchestrator and an executor, live while they talk */
+.wire-live {
+  background-image: linear-gradient(var(--wire) 50%, transparent 50%);
+  background-size: 2px 8px;
+  animation: flow 0.5s linear infinite;
 }
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: var(--scroll-thumb);
-  border-radius: 999px;
+.busy-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--panel) 65%, transparent),
+    transparent
+  );
+  animation: sweep 1.6s ease-in-out infinite;
 }
 
-@keyframes dashFlow {
+@keyframes flow {
   to {
-    stroke-dashoffset: -24;
+    background-position-y: 8px;
+  }
+}
+@keyframes sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes slide {
+  from {
+    transform: translateX(32px);
+    opacity: 0;
   }
 }
 
-.animate-dash-flow {
-  animation: dashFlow 0.9s linear infinite;
+[data-switching] * {
+  transition: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

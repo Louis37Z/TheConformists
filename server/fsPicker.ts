@@ -3,6 +3,21 @@ import os from 'node:os';
 import path from 'node:path';
 import { execCapture } from './adapters/base.js';
 
+/** Resolve a leading `~`, which people type but only a shell understands. */
+export function expandHome(dir: string): string {
+  return dir === '~' || /^~[\\/]/.test(dir)
+    ? path.join(os.homedir(), dir.slice(1))
+    : dir;
+}
+
+function isDirectory(p: string): boolean {
+  try {
+    return fs.statSync(p).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Opens the OS-native folder selection dialog (Windows, macOS, Linux).
  * Returns the selected directory path, or null if canceled/unavailable.
@@ -37,7 +52,7 @@ export async function pickNativeFolder(
   if (process.platform === 'darwin') {
     const startDir =
       initialDir && fs.existsSync(initialDir) ? initialDir : os.homedir();
-    const escaped = startDir.replace(/"/g, '\\"');
+    const escaped = startDir.replace(/[\\"]/g, '\\$&');
     const res = await execCapture(
       'osascript',
       [
@@ -75,14 +90,20 @@ export interface DirListResult {
   parent: string | null;
   dirs: Array<{ name: string; path: string }>;
   roots: string[];
+  /** The requested directory does not exist, so another one is listed */
+  missing?: boolean;
+  /** Only the first entries are returned */
+  truncated?: boolean;
 }
+
+const MAX_DIRS = 500;
 
 export function listDirectories(targetDir?: string): DirListResult {
   const home = os.homedir();
-  const resolved =
-    targetDir && targetDir.trim() && fs.existsSync(targetDir.trim())
-      ? path.resolve(targetDir.trim())
-      : home;
+  const requested = targetDir?.trim()
+    ? path.resolve(expandHome(targetDir.trim()))
+    : home;
+  const resolved = isDirectory(requested) ? requested : home;
 
   const parsed = path.parse(resolved);
   const parent =
@@ -92,8 +113,10 @@ export function listDirectories(targetDir?: string): DirListResult {
   try {
     const entries = fs.readdirSync(resolved, { withFileTypes: true });
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      if (entry.name.startsWith('.') && entry.name !== '.conformists') continue;
+      if (entry.name.startsWith('.')) continue;
+      const linked =
+        entry.isSymbolicLink() && isDirectory(path.join(resolved, entry.name));
+      if (!entry.isDirectory() && !linked) continue;
       dirs.push({
         name: entry.name,
         path: path.join(resolved, entry.name),
@@ -118,7 +141,9 @@ export function listDirectories(targetDir?: string): DirListResult {
   return {
     current: resolved,
     parent,
-    dirs: dirs.slice(0, 120),
+    dirs: dirs.slice(0, MAX_DIRS),
+    truncated: dirs.length > MAX_DIRS,
+    missing: resolved !== requested,
     roots: Array.from(new Set(roots)),
   };
 }

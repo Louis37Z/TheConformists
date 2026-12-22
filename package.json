@@ -9,17 +9,20 @@
     "dev:client": "vite",
     "build": "tsc -p tsconfig.json && vite build && tsc -p tsconfig.server.json",
     "start": "node dist-server/server/index.js --open",
-    "package": "node scripts/package-release.mjs"
+    "package": "node scripts/package-release.mjs",
+    "test": "tsx --test tests/*.test.ts"
   },
   "dependencies": {
-    "cors": "^2.8.5",
+    "cross-spawn": "^7.1.2",
     "express": "^5.1.0",
     "lucide-react": "^0.511.0",
     "ws": "^8.18.2"
   },
   "devDependencies": {
+    "@fontsource-variable/instrument-sans": "^5.3.1",
+    "@fontsource-variable/jetbrains-mono": "^5.3.1",
     "@tailwindcss/vite": "^4.1.8",
-    "@types/cors": "^2.8.5",
+    "@types/cross-spawn": "^6.0.6",
     "@types/express": "^5.0.2",
     "@types/node": "^22.15.29",
     "@types/react": "^19.1.6",
@@ -29,6 +32,8 @@
     "concurrently": "^9.1.2",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1",
     "tailwindcss": "^4.1.8",
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",

@@ -124,9 +124,10 @@ export const claudeAdapter: CliAdapter = {
       return { text: '', error: 'Claude Code CLI 未安装' };
     }
 
+    // The prompt goes over stdin: on Windows the CLI is a .cmd shim, and cmd.exe
+    // cuts a multi-line argument off at its first newline.
     const args = [
       '-p',
-      params.prompt,
       '--model',
       params.modelId,
       '--output-format',
@@ -165,8 +166,9 @@ export const claudeAdapter: CliAdapter = {
           if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
             for (const block of ev.message.content) {
               if (block.type === 'text' && typeof block.text === 'string') {
-                fullText += block.text;
-                params.onTextDelta?.(block.text);
+                const delta = (fullText ? '\n\n' : '') + block.text;
+                fullText += delta;
+                params.onTextDelta?.(delta);
               } else if (block.type === 'tool_use') {
                 params.onToolEvent?.(block.name || 'tool');
               }
@@ -211,6 +213,8 @@ export const claudeAdapter: CliAdapter = {
         }
         resolve({ text, sessionId, usage, error: errorMsg });
       });
+
+      child.stdin?.end(params.prompt);
     });
   },
 };
