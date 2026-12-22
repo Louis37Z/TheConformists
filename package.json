@@ -10,7 +10,8 @@
     "build": "tsc -p tsconfig.json && vite build && tsc -p tsconfig.server.json",
     "start": "node dist-server/server/index.js --open",
     "package": "node scripts/package-release.mjs",
-    "test": "tsx --test tests/*.test.ts"
+    "test": "tsx --test tests/*.test.ts",
+    "build:exe": "node scripts/build-exe.mjs"
   },
   "dependencies": {
     "cross-spawn": "^7.1.2",
@@ -30,6 +31,8 @@
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.5.2",
     "concurrently": "^9.1.2",
+    "esbuild": "^0.28.2",
+    "postject": "^1.0.0-alpha.6",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",

@@ -4,7 +4,6 @@ import express, {
   type Response,
 } from 'express';
 import { spawn } from 'node:child_process';
-import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,13 +11,12 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { listDirectories, pickNativeFolder } from './fsPicker.js';
 import { ConformistsEngine, UserError } from './orchestrator/engine.js';
 import { isTrustedRequest } from './requestGuard.js';
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+import { isExecutable, serveFrontend } from './staticFiles.js';
 
 const PORT = Number(process.env.PORT || 4310);
 const URL_LOCAL = `http://127.0.0.1:${PORT}`;
 const SHOULD_OPEN =
+  isExecutable || // started by double-click
   process.argv.includes('--open') || process.env.OPEN_BROWSER === '1';
 
 function openBrowser(url: string): void {
@@ -187,13 +185,10 @@ function main() {
   });
 
   // Serve built frontend in production
-  const distDir = path.resolve(__dirname, '../../dist');
-  if (fs.existsSync(distDir)) {
-    app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  }
+  const frontend = serveFrontend(() =>
+    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../dist')
+  );
+  if (frontend) app.use(frontend);
 
   app.use((err: unknown, _req: Request, res: Response, next: NextFunction) => {
     if (res.headersSent) return next(err);
@@ -272,6 +267,7 @@ function main() {
   };
   process.on('SIGINT', shutdown);
   process.on('SIGTERM', shutdown);
+  process.on('SIGHUP', shutdown); // the console window was closed
 
   server.listen(PORT, '127.0.0.1', () => {
     console.log(`[TheConformists] Ready at ${URL_LOCAL}`);

@@ -57,3 +57,11 @@ npm run package
 ```
 
 将在 `release/` 生成可直接分享给他人的便携目录、`.zip`（Windows / macOS）及 `.tar.gz`（macOS / Linux），内含预编译产物、纯 JS 运行时依赖及各平台双击启动脚本（`start-windows.bat`、`start-macos.command`、`start-linux.sh`）。
+
+也可以编译成单个可执行文件，目标电脑无需安装 Node.js（各 AI CLI 仍需自行安装）：
+
+```bash
+npm run build:exe -- win-x64
+```
+
+可选目标：`win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`darwin-x64`、`darwin-arm64`（macOS 版只能在 macOS 上编译）；不写则为当前平台。需要 Node 22 及以上，编译时会从 nodejs.org 下载对应的运行时。
