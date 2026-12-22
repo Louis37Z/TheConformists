@@ -297,6 +297,34 @@
   }
 }
 
+/*
+ * Desktop app: the page draws its own title bar and the system puts the window
+ * buttons over its right end. Drag regions swallow clicks even through a modal,
+ * so everything that can be clicked has to opt out.
+ */
+[data-desktop] .titlebar {
+  app-region: drag;
+  user-select: none;
+}
+[data-desktop] :is(button, a, input, select, textarea, dialog) {
+  app-region: no-drag;
+}
+[data-desktop] .titlebar-end {
+  padding-right: calc(
+    100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 10px
+  );
+}
+[data-desktop] dialog.sheet[data-side] {
+  margin-top: 52px;
+  height: calc(100dvh - 52px);
+  border-top-width: 1px;
+}
+[data-desktop] button:not(:disabled),
+[data-desktop] select:not(:disabled),
+[data-desktop] summary {
+  cursor: default;
+}
+
 [data-switching] * {
   transition: none !important;
 }

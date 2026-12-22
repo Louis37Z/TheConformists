@@ -25,7 +25,7 @@ export function Sidebar({
 
   return (
     <nav aria-label="项目" className="flex h-full min-h-0 flex-col bg-bg">
-      <div className="flex h-13 shrink-0 items-center gap-2.5 px-4">
+      <div className="titlebar flex h-13 shrink-0 items-center gap-2.5 px-4">
         <svg viewBox="0 0 20 20" className="h-5 w-5 text-ink" aria-hidden>
           <path
             d="M4 2.5v15M4 6h8M4 14h8"

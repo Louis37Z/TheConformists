@@ -47,6 +47,7 @@ function useTheme() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() =>
     document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
   );
+  useEffect(() => window.desktop?.setTheme(theme), [theme]);
   const toggle = () => {
     const next = theme === 'dark' ? 'light' : 'dark';
     const root = document.documentElement;
@@ -116,9 +117,9 @@ export default function App() {
 
   if (!snapshot) {
     return (
-      <div className="flex h-full items-center justify-center gap-2 text-ink-2">
+      <div className="titlebar flex h-full items-center justify-center gap-2 text-ink-2">
         <StatusIcon status="running" />
-        正在连接本地服务…
+        正在启动…
       </div>
     );
   }

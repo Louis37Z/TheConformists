@@ -50,18 +50,29 @@ npm start
 npm test
 ```
 
-## 打包跨平台便携分发包（Windows / macOS / Linux）
+## 桌面版
+
+独立窗口的桌面程序（Electron），不经过浏览器，目标电脑也无需安装 Node.js（各 AI CLI 仍需自行安装）。
+
+```bash
+npm run desktop
+```
+
+编译 Windows 安装程序和免安装单文件，结果在 `release/`（需要 Node 22.12 及以上；在 Linux 上编译还需要 Wine）：
+
+```bash
+npm run build:desktop -- --win --x64
+```
+
+- 设置与项目和浏览器版共用 `~/.theconformists`，因此两者不能同时运行。
+- 首次运行且没有任何项目时，会在「文档」里新建 `TheConformists` 文件夹作为默认工作目录。
+- 关闭窗口即退出；如有 AI 正在工作，会先询问。窗口在后台时，项目停下会弹出系统通知。
+- `Ctrl` + `+` / `-` / `0` 缩放界面，`F12` 打开开发者工具。
+
+## 打包浏览器版便携分发包（Windows / macOS / Linux）
 
 ```bash
 npm run package
 ```
 
 将在 `release/` 生成可直接分享给他人的便携目录、`.zip`（Windows / macOS）及 `.tar.gz`（macOS / Linux），内含预编译产物、纯 JS 运行时依赖及各平台双击启动脚本（`start-windows.bat`、`start-macos.command`、`start-linux.sh`）。
-
-也可以编译成单个可执行文件，目标电脑无需安装 Node.js（各 AI CLI 仍需自行安装）：
-
-```bash
-npm run build:exe -- win-x64
-```
-
-可选目标：`win-x64`、`win-arm64`、`linux-x64`、`linux-arm64`、`darwin-x64`、`darwin-arm64`（macOS 版只能在 macOS 上编译）；不写则为当前平台。需要 Node 22 及以上，编译时会从 nodejs.org 下载对应的运行时。

@@ -51,7 +51,7 @@ export function TopBar({
   const busy = refreshing || snapshot.discovering;
 
   return (
-    <header className="flex h-13 shrink-0 items-center gap-2 border-b border-line bg-panel pr-2.5 pl-2.5 lg:pl-4">
+    <header className="titlebar titlebar-end flex h-13 shrink-0 items-center gap-2 border-b border-line bg-panel pr-2.5 pl-2.5 lg:pl-4">
       <IconButton label="项目列表" onClick={onOpenMenu} className="lg:hidden">
         <Menu className="h-4 w-4" />
       </IconButton>

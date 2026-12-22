@@ -7,16 +7,16 @@
     "dev": "concurrently -k \"tsx watch server/index.ts\" \"vite\"",
     "dev:server": "tsx watch server/index.ts",
     "dev:client": "vite",
-    "build": "tsc -p tsconfig.json && vite build && tsc -p tsconfig.server.json",
+    "build": "node -e \"fs.rmSync('dist-server',{recursive:true,force:true})\" && tsc -p tsconfig.json && vite build && tsc -p tsconfig.server.json",
     "start": "node dist-server/server/index.js --open",
     "package": "node scripts/package-release.mjs",
     "test": "tsx --test tests/*.test.ts",
-    "build:exe": "node scripts/build-exe.mjs"
+    "desktop": "npm run build && electron .",
+    "build:desktop": "npm run build && electron-builder"
   },
   "dependencies": {
     "cross-spawn": "^7.1.2",
     "express": "^5.1.0",
-    "lucide-react": "^0.511.0",
     "ws": "^8.18.2"
   },
   "devDependencies": {
@@ -31,8 +31,9 @@
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.5.2",
     "concurrently": "^9.1.2",
-    "esbuild": "^0.28.2",
-    "postject": "^1.0.0-alpha.6",
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0",
+    "lucide-react": "^0.511.0",
     "react": "^19.1.0",
     "react-dom": "^19.1.0",
     "react-markdown": "^10.1.0",
@@ -41,5 +42,9 @@
     "tsx": "^4.19.4",
     "typescript": "^5.8.3",
     "vite": "^6.3.5"
-  }
+  },
+  "main": "dist-server/desktop/main.js",
+  "description": "Local console for a team of AI coding CLIs",
+  "author": "TheConformists",
+  "productName": "TheConformists"
 }
