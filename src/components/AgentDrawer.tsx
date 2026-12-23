@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { ArrowDown, Square, Trash2, Wrench } from 'lucide-react';
 import type {
   AgentInstance,
+  AgentRole,
   AgentStreamEntry,
   ModelOption,
 } from '../../shared/types';
@@ -13,7 +14,7 @@ import {
   isBusy,
   STATUS_LABEL,
 } from '../lib/theme';
-import { ModelSelect } from './ModelSelect';
+import { ModelPicker } from './ModelPicker';
 import {
   Button,
   Dialog,
@@ -41,7 +42,7 @@ export function AgentDrawer({
   agent: AgentInstance;
   models: ModelOption[];
   onStop: () => void;
-  onSave: (patch: AgentPatch) => Promise<void>;
+  onSave: (patch: AgentPatch) => Promise<unknown>;
   /** Absent for the orchestrator, which a project always has */
   onRemove?: () => void;
   onClose: () => void;
@@ -198,7 +199,7 @@ function Config({
   agent: AgentInstance;
   models: ModelOption[];
   busy: boolean;
-  onSave: (patch: AgentPatch) => Promise<void>;
+  onSave: (patch: AgentPatch) => Promise<unknown>;
   onRemove?: () => void;
 }) {
   const [form, setForm] = useState<AgentPatch>({
@@ -233,13 +234,13 @@ function Config({
         setForm={setForm}
         models={models}
         fallbackName={agent.modelName}
-        executor={agent.role === 'executor'}
+        role={agent.role}
         modelDisabled={busy}
         modelHint={
           busy
             ? '运行中不能更换模型'
             : agent.sessionId && form.modelKey !== agent.modelKey
-            ? agent.role === 'orchestrator'
+            ? agent.role !== 'executor'
               ? '更换后会开启新会话，并带上此前的对话'
               : '更换后会开启新会话，之前的上下文不再保留'
             : undefined
@@ -254,7 +255,7 @@ function Config({
         {onRemove && (
           <Button tone="ghost" onClick={onRemove} className="hover:!text-danger">
             <Trash2 className="h-3.5 w-3.5" />
-            移除执行者
+            {agent.role === 'member' ? '移出聊天室' : '移除执行者'}
           </Button>
         )}
       </div>
@@ -267,7 +268,7 @@ export function AgentFields({
   setForm,
   models,
   fallbackName,
-  executor,
+  role,
   modelDisabled,
   modelHint,
 }: {
@@ -275,14 +276,14 @@ export function AgentFields({
   setForm: (next: AgentPatch) => void;
   models: ModelOption[];
   fallbackName?: string;
-  executor: boolean;
+  role: AgentRole;
   modelDisabled?: boolean;
   modelHint?: string;
 }) {
   return (
     <>
       <Field label="模型" hint={modelHint}>
-        <ModelSelect
+        <ModelPicker
           models={models}
           value={form.modelKey}
           fallbackName={fallbackName}
@@ -295,17 +296,20 @@ export function AgentFields({
           className="field"
           value={form.name}
           maxLength={40}
-          placeholder={executor ? '自动命名' : undefined}
+          placeholder={role === 'orchestrator' ? undefined : '自动命名'}
           onChange={(e) => setForm({ ...form, name: e.target.value })}
         />
       </Field>
-      {executor && (
-        <Field label="分工" hint="统筹者会按分工决定把任务派给谁">
+      {role !== 'orchestrator' && (
+        <Field
+          label={role === 'member' ? '角色设定' : '分工'}
+          hint={role === 'member' ? '它会以这个身份参与聊天' : '统筹者会按分工决定把任务派给谁'}
+        >
           <input
             className="field"
             value={form.specialty}
-            maxLength={60}
-            placeholder="例如：前端、接口、测试"
+            maxLength={role === 'member' ? 300 : 60}
+            placeholder={role === 'member' ? '例如：说话直接的资深后端' : '例如：前端、接口、测试'}
             onChange={(e) => setForm({ ...form, specialty: e.target.value })}
           />
         </Field>
@@ -314,15 +318,17 @@ export function AgentFields({
   );
 }
 
-export function AddExecutorDialog({
+export function AddAgentDialog({
+  role,
   models,
   usedKeys,
   onAdd,
   onClose,
 }: {
+  role: 'executor' | 'member';
   models: ModelOption[];
   usedKeys: string[];
-  onAdd: (input: AgentPatch) => Promise<void>;
+  onAdd: (input: AgentPatch) => Promise<unknown>;
   onClose: () => void;
 }) {
   const [form, setForm] = useState<AgentPatch>(() => ({
@@ -352,7 +358,7 @@ export function AddExecutorDialog({
 
   return (
     <Dialog
-      title="添加执行者"
+      title={role === 'member' ? '添加成员' : '添加执行者'}
       width={440}
       onClose={onClose}
       footer={
@@ -365,7 +371,7 @@ export function AddExecutorDialog({
       }
     >
       <form id="add-executor" onSubmit={submit} className="space-y-4 p-4">
-        <AgentFields form={form} setForm={setForm} models={models} executor />
+        <AgentFields form={form} setForm={setForm} models={models} role={role} />
         <FormError>{error}</FormError>
       </form>
     </Dialog>

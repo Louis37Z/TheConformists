@@ -4,6 +4,7 @@ import type {
   AppSnapshot,
   CloudConfig,
   ExecutionMode,
+  ThreadKind,
 } from '../../shared/types';
 
 export class ApiError extends Error {
@@ -22,6 +23,12 @@ export interface ProjectInput {
   cloudConfig?: CloudConfig;
   /** Create the directory if it does not exist yet */
   createDir?: boolean;
+}
+
+export interface MemberInput {
+  modelKey: string;
+  name?: string;
+  specialty?: string;
 }
 
 export async function request<T>(
@@ -95,8 +102,11 @@ export function useConformists() {
 
   const api = useMemo(() => {
     const id = encodeURIComponent;
-    const send = async (method: string, url: string, body?: unknown) =>
-      apply(await request<AppSnapshot>(method, url, body));
+    const send = async (method: string, url: string, body?: unknown) => {
+      const next = await request<AppSnapshot>(method, url, body);
+      apply(next);
+      return next;
+    };
     const refresh = async (url: string) => {
       setRefreshing(true);
       try {
@@ -129,8 +139,8 @@ export function useConformists() {
       ) => send('PATCH', `/api/executors/${id(agentId)}`, patch),
       removeExecutor: (agentId: string) =>
         send('DELETE', `/api/executors/${id(agentId)}`),
-      sendChat: (message: string, dispatch = false) =>
-        send('POST', '/api/chat', { message, dispatch }),
+      sendChat: (message: string, dispatch = false, attachments: string[] = []) =>
+        send('POST', '/api/chat', { message, dispatch, attachments }),
       triggerDispatch: () => send('POST', '/api/dispatch', {}),
       sendBusMessage: (toId: string, content: string) =>
         send('POST', '/api/bus/send', { toId, content }),
@@ -138,6 +148,32 @@ export function useConformists() {
         send('POST', `/api/tasks/${id(taskId)}/retry`),
       stop: (agentId?: string) => send('POST', '/api/stop', { agentId }),
       resetSession: () => send('POST', '/api/reset'),
+
+      createThread: (input: {
+        kind: ThreadKind;
+        title?: string;
+        members: MemberInput[];
+        maxTurns?: number;
+      }) => send('POST', '/api/threads', input),
+      updateThread: (thread: string, patch: { title?: string; maxTurns?: number }) =>
+        send('PATCH', `/api/threads/${id(thread)}`, patch),
+      removeThread: (thread: string) => send('DELETE', `/api/threads/${id(thread)}`),
+      selectThread: (thread: string) => send('POST', `/api/threads/${id(thread)}/select`),
+      sendToThread: (thread: string, message: string, attachments: string[] = []) =>
+        send('POST', `/api/threads/${id(thread)}/messages`, { message, attachments }),
+      startRoom: (thread: string) => send('POST', `/api/threads/${id(thread)}/start`),
+      stopThread: (thread: string) => send('POST', `/api/threads/${id(thread)}/stop`),
+      addMember: (thread: string, member: MemberInput) =>
+        send('POST', `/api/threads/${id(thread)}/members`, member),
+      updateMember: (thread: string, member: string, patch: Partial<MemberInput>) =>
+        send('PATCH', `/api/threads/${id(thread)}/members/${id(member)}`, patch),
+      removeMember: (thread: string, member: string) =>
+        send('DELETE', `/api/threads/${id(thread)}/members/${id(member)}`),
+
+      resumeBreakpoint: (breakpoint: string, modelKey?: string) =>
+        send('POST', `/api/breakpoints/${id(breakpoint)}/resume`, { modelKey }),
+      dismissBreakpoint: (breakpoint: string) =>
+        send('POST', `/api/breakpoints/${id(breakpoint)}/dismiss`),
     };
   }, [apply]);
 

@@ -29,7 +29,7 @@ export function ProjectDialog({
   project?: ProjectSummary;
   defaultWorkspaceDir: string;
   geminiMountedDirs: string[];
-  onSubmit: (input: ProjectInput) => Promise<void>;
+  onSubmit: (input: ProjectInput) => Promise<unknown>;
   onClose: () => void;
 }) {
   const [name, setName] = useState(project?.name ?? '');

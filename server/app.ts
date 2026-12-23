@@ -7,11 +7,15 @@ import fs from 'node:fs';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import path from 'node:path';
+import type { Attachment } from '../shared/types.js';
 import { fileURLToPath } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { listDirectories, pickNativeFolder } from './fsPicker.js';
 import { ConformistsEngine, UserError } from './orchestrator/engine.js';
+import { fileDiff, listChanges } from './git.js';
+import { listApiModels } from './adapters/api.js';
 import { isTrustedRequest } from './requestGuard.js';
+import { findUpload, MAX_UPLOAD_BYTES, saveUpload } from './uploads.js';
 
 const DIST_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -45,7 +49,11 @@ export function startServer(options: {
     if (isTrustedRequest(req.headers)) return next();
     res.status(403).json({ error: '拒绝来自其他站点的请求' });
   });
-  app.use(express.json({ limit: '4mb' }));
+  const json = express.json({ limit: '4mb' });
+  // An upload may itself be a JSON file and must arrive untouched.
+  app.use((req, res, next) =>
+    req.path === '/api/uploads' ? next() : json(req, res, next)
+  );
 
   const engine = new ConformistsEngine();
 
@@ -138,11 +146,144 @@ export function startServer(options: {
     sendSnapshot(res);
   });
 
+  /** Model names a service offers, before it is saved. */
+  app.post('/api/api-models', async (req, res) => {
+    const provider = engine.checkApiProvider(req.body || {});
+    try {
+      res.json({ models: await listApiModels(provider) });
+    } catch (err) {
+      const cause = (err as { cause?: Error }).cause?.message;
+      throw new UserError(
+        `获取模型列表失败：${(err as Error).message}${cause ? `（${cause}）` : ''}`
+      );
+    }
+  });
+
+  // Files dropped into a conversation. The body is the file itself.
+  app.post(
+    '/api/uploads',
+    express.raw({ type: () => true, limit: MAX_UPLOAD_BYTES }),
+    (req, res) => {
+      const name = str(req.query.name) ?? 'file';
+      const data = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      res.json(saveUpload(engine.getActiveProject().id, name, data));
+    }
+  );
+
+  app.get('/api/uploads/:project/:id', (req, res) => {
+    const file = findUpload(req.params.project, req.params.id);
+    if (!file) {
+      res.status(404).json({ error: '附件不存在' });
+      return;
+    }
+    // Shown only as an image; anything else, such as HTML, is just downloaded.
+    if (file.mime.startsWith('image/')) res.type(file.mime);
+    else res.attachment(file.name).type('application/octet-stream');
+    res.set('X-Content-Type-Options', 'nosniff');
+    res.set('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.sendFile(file.path, { dotfiles: 'allow' });
+  });
+
+  const attachments = (value: unknown): Attachment[] =>
+    (Array.isArray(value) ? value : []).slice(0, 20).flatMap((id) => {
+      const file = findUpload(engine.getActiveProject().id, String(id));
+      if (!file) return [];
+      const { path: _path, ...attachment } = file;
+      return [attachment];
+    });
+
+  // Uncommitted changes in the workspace
+  app.get('/api/changes', async (_req, res) => {
+    const project = engine.getActiveProject();
+    res.json(
+      project.executionMode === 'local' && fs.existsSync(project.workspaceDir)
+        ? await listChanges(project.workspaceDir)
+        : { isRepo: false, files: [] }
+    );
+  });
+
+  app.get('/api/changes/diff', async (req, res) => {
+    const diff = await fileDiff(engine.getActiveProject().workspaceDir, str(req.query.path) ?? '');
+    if (diff === undefined) throw new UserError('这个文件现在没有改动');
+    res.json({ diff });
+  });
+
+  // Direct chats and chat rooms
+  const threads = engine.threads;
+
+  app.post('/api/threads', (req, res) => {
+    const body = req.body || {};
+    threads.create({
+      kind: body.kind === 'room' ? 'room' : 'direct',
+      title: str(body.title),
+      members: Array.isArray(body.members) ? body.members : [],
+      maxTurns: body.maxTurns,
+    });
+    sendSnapshot(res);
+  });
+
+  app.patch('/api/threads/:id', (req, res) => {
+    threads.update(req.params.id, req.body || {});
+    sendSnapshot(res);
+  });
+
+  app.delete('/api/threads/:id', (req, res) => {
+    threads.remove(req.params.id);
+    sendSnapshot(res);
+  });
+
+  app.post('/api/threads/:id/select', (req, res) => {
+    threads.select(req.params.id);
+    sendSnapshot(res);
+  });
+
+  app.post('/api/threads/:id/messages', (req, res) => {
+    const { message, attachments: files } = req.body || {};
+    void threads.send(req.params.id, str(message) ?? '', attachments(files));
+    sendSnapshot(res);
+  });
+
+  app.post('/api/threads/:id/start', (req, res) => {
+    void threads.start(req.params.id);
+    sendSnapshot(res);
+  });
+
+  app.post('/api/threads/:id/stop', (req, res) => {
+    threads.stop(req.params.id);
+    sendSnapshot(res);
+  });
+
+  app.post('/api/threads/:id/members', (req, res) => {
+    threads.addMember(req.params.id, req.body || {});
+    sendSnapshot(res);
+  });
+
+  app.patch('/api/threads/:id/members/:member', (req, res) => {
+    threads.updateMember(req.params.id, req.params.member, req.body || {});
+    sendSnapshot(res);
+  });
+
+  app.delete('/api/threads/:id/members/:member', (req, res) => {
+    threads.removeMember(req.params.id, req.params.member);
+    sendSnapshot(res);
+  });
+
+  // Work paused for lack of quota
+  app.post('/api/breakpoints/:id/resume', (req, res) => {
+    void engine.resumeBreakpoint(req.params.id, str(req.body?.modelKey));
+    sendSnapshot(res);
+  });
+
+  app.post('/api/breakpoints/:id/dismiss', (req, res) => {
+    void engine.dismissBreakpoint(req.params.id);
+    sendSnapshot(res);
+  });
+
   // Chat, Dispatch, Bus & Controls. These answer once the message is accepted;
   // progress arrives over the WebSocket.
   app.post('/api/chat', (req, res) => {
-    const { message, dispatch } = req.body || {};
-    void engine.sendUserChat(str(message) ?? '', dispatch === true);
+    const { message, dispatch, attachments: files } = req.body || {};
+    void engine.sendUserChat(str(message) ?? '', dispatch === true, attachments(files));
     sendSnapshot(res);
   });
 

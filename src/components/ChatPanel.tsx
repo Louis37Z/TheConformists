@@ -1,17 +1,5 @@
-import { memo, useEffect, useRef, useState, type RefObject } from 'react';
-import {
-  AlertCircle,
-  ArrowDown,
-  ArrowUp,
-  Check,
-  ChevronRight,
-  Copy,
-  Info,
-  Play,
-  RotateCcw,
-  SquarePen,
-  Square,
-} from 'lucide-react';
+import { memo, useRef } from 'react';
+import { ChevronRight, Play, RotateCcw, SquarePen } from 'lucide-react';
 import type {
   AgentInstance,
   AppSnapshot,
@@ -19,15 +7,20 @@ import type {
   PlannedTask,
   ProviderStatus,
 } from '../../shared/types';
-import { useNow, useStickToBottom } from '../hooks/ui';
-import { formatElapsed, formatTime, TASK_STATUS_LABEL } from '../lib/theme';
+import { appendToDraft } from '../hooks/drafts';
+import { useNow } from '../hooks/ui';
+import { formatElapsed, TASK_STATUS_LABEL } from '../lib/theme';
+import { BreakpointList, type BreakpointActions } from './Breakpoints';
+import { Composer, DropZone, PermissionChip } from './Composer';
 import { Markdown } from './Markdown';
-import { Button, IconButton, ProviderMark, StatusIcon, Switch } from './ui';
+import { MessageList, MessageMeta, Notice, UserMessage } from './Messages';
+import { ModelPicker } from './ModelPicker';
+import { Button, ProviderMark, StatusIcon, Switch } from './ui';
 
-interface ChatPanelProps {
+interface ChatPanelProps extends BreakpointActions {
   snapshot: AppSnapshot;
   /** Resolves to whether the message was accepted */
-  onSend: (message: string, dispatch: boolean) => Promise<boolean>;
+  onSend: (message: string, dispatch: boolean, attachments: string[]) => Promise<boolean>;
   onDispatch: () => Promise<boolean>;
   onStop: (agentId: string) => void;
   onRetryTask: (taskId: string) => void;
@@ -36,14 +29,8 @@ interface ChatPanelProps {
   onRefresh: () => void;
   onOpenAgent: (id: string) => void;
   onAddExecutor: () => void;
-}
-
-/** Unsent text by project, so switching projects does not lose it. */
-function useDraft(projectId: string): [string, (text: string) => void] {
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
-  const setDraft = (text: string) =>
-    setDrafts((prev) => ({ ...prev, [projectId]: text }));
-  return [drafts[projectId] ?? '', setDraft];
+  onModel: (modelKey: string) => void;
+  onOpenSettings: () => void;
 }
 
 const EXAMPLES = [
@@ -53,54 +40,51 @@ const EXAMPLES = [
 ];
 
 export function ChatPanel(props: ChatPanelProps) {
-  const { snapshot, onReset, onOpenAgent } = props;
-  const { chat, tasks, orchestrator, executors } = snapshot;
+  const { snapshot, onReset, onOpenAgent, onSend, onDispatch, onStop } = props;
+  const { chat, tasks, orchestrator, executors, settings, activeProjectId } = snapshot;
   const liveText = orchestrator?.liveText;
   const planning = orchestrator?.status === 'planning';
-  const scroll = useStickToBottom<HTMLDivElement>(
-    `${chat.at(-1)?.id}:${liveText?.length}:${planning}`
-  );
   const now = useNow(planning);
-  const [draft, setDraft] = useDraft(snapshot.activeProjectId);
+  const draftId = `team:${activeProjectId}`;
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const hasPlan = chat.some((m) => m.sender === 'orchestrator');
+  const paused = snapshot.breakpoints.filter(
+    (b) => b.projectId === activeProjectId && !b.threadId
+  );
 
   return (
-    <section aria-label="统筹对话" className="flex h-full min-h-0 flex-col bg-bg">
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
-        {orchestrator ? (
-          <button
-            type="button"
-            onClick={() => onOpenAgent(orchestrator.id)}
-            title="查看统筹者"
-            className="-ml-1.5 flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-hover"
-          >
-            <ProviderMark provider={orchestrator.provider} size={20} />
-            <span className="shrink-0 font-medium">{orchestrator.name}</span>
-            <span className="truncate text-xs text-ink-3">{orchestrator.modelName}</span>
-          </button>
-        ) : (
-          <span />
-        )}
-        {chat.length > 0 && (
-          <Button tone="ghost" onClick={onReset} className="!h-7 !px-2 text-xs">
-            <SquarePen className="h-3.5 w-3.5" />
-            新会话
-          </Button>
-        )}
-      </div>
+    <section aria-label="统筹对话" className="h-full bg-bg">
+      <DropZone draftId={draftId} disabled={!orchestrator}>
+        <div className="flex h-full min-h-0 flex-col">
+          <div className="flex h-11 shrink-0 items-center justify-between gap-2 px-4">
+            {orchestrator ? (
+              <button
+                type="button"
+                onClick={() => onOpenAgent(orchestrator.id)}
+                title="查看统筹者"
+                className="-ml-1.5 flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-hover"
+              >
+                <ProviderMark provider={orchestrator.provider} size={20} />
+                <span className="shrink-0 font-medium">{orchestrator.name}</span>
+                <span className="truncate text-xs text-ink-3">{orchestrator.modelName}</span>
+              </button>
+            ) : (
+              <span />
+            )}
+            {chat.length > 0 && (
+              <Button tone="ghost" onClick={onReset} className="!h-7 !px-2 text-xs">
+                <SquarePen className="h-3.5 w-3.5" />
+                新会话
+              </Button>
+            )}
+          </div>
 
-      <div className="relative min-h-0 flex-1">
-        <div
-          ref={scroll.ref}
-          onScroll={scroll.onScroll}
-          className="h-full overflow-y-auto"
-        >
-          <div className="mx-auto flex min-h-full w-full max-w-[760px] flex-col gap-4 px-4 pt-3 pb-8">
+          <MessageList watch={`${chat.at(-1)?.id}:${liveText?.length}:${planning}`}>
             {chat.length === 0 && !planning && (
               <EmptyState
                 {...props}
                 onPickExample={(text) => {
-                  setDraft(text);
+                  appendToDraft(draftId, text);
                   inputRef.current?.focus();
                 }}
               />
@@ -110,6 +94,7 @@ export function ChatPanel(props: ChatPanelProps) {
               <Message
                 key={m.id}
                 message={m}
+                projectId={activeProjectId}
                 orchestrator={orchestrator}
                 tasks={tasks}
                 executors={executors}
@@ -129,197 +114,103 @@ export function ChatPanel(props: ChatPanelProps) {
                 </div>
               </div>
             )}
-          </div>
-        </div>
-        {scroll.away && (
-          <button
-            type="button"
-            onClick={scroll.toBottom}
-            className="absolute bottom-3 left-1/2 flex h-8 -translate-x-1/2 items-center gap-1 rounded-full border border-line bg-panel px-3 text-xs font-medium shadow-md hover:bg-raised"
-          >
-            <ArrowDown className="h-3.5 w-3.5" />
-            回到最新
-          </button>
-        )}
-      </div>
+          </MessageList>
 
-      <Composer
-        {...props}
-        planning={planning}
-        input={draft}
-        setInput={setDraft}
-        inputRef={inputRef}
-      />
+          <Composer
+            draftId={draftId}
+            inputRef={inputRef}
+            label="给统筹者的消息"
+            placeholder={
+              orchestrator ? '说明你想完成什么，文件可以直接拖进来' : '先为项目选择统筹模型'
+            }
+            disabled={!orchestrator}
+            blocked={planning}
+            busy={planning}
+            stopLabel="停止统筹者"
+            onStop={() => orchestrator && onStop(orchestrator.id)}
+            onSend={({ text, attachments }) => onSend(text, false, attachments)}
+            onAltSend={({ text, attachments }) =>
+              onSend(text, executors.length > 0, attachments)
+            }
+            above={
+              <BreakpointList
+                items={paused}
+                snapshot={snapshot}
+                onResume={props.onResume}
+                onDismiss={props.onDismiss}
+              />
+            }
+            tools={
+              <>
+                <PermissionChip mode={settings.permissionMode} onClick={props.onOpenSettings} />
+                <Switch
+                  checked={settings.autoOrchestrate}
+                  onChange={props.onToggleAuto}
+                  title={`执行者完成后自动向统筹者回报，并由它决定下一步，最多 ${settings.maxCoordinationRounds} 轮`}
+                >
+                  自动推进
+                </Switch>
+                <span className="flex-1" />
+                {orchestrator && (
+                  <span className="flex min-w-0 max-sm:hidden">
+                    <ModelPicker
+                      look="chip"
+                      models={snapshot.models}
+                      value={orchestrator.modelKey}
+                      fallbackName={orchestrator.modelName}
+                      disabled={planning}
+                      onChange={props.onModel}
+                    />
+                  </span>
+                )}
+              </>
+            }
+            actions={({ filled, submitAlt }) => (
+              <Button
+                tone={!filled && hasPlan && !planning ? 'primary' : 'ghost'}
+                onClick={() => (filled ? submitAlt() : void onDispatch())}
+                disabled={
+                  !orchestrator || planning || executors.length === 0 || !(filled || hasPlan)
+                }
+                title={
+                  executors.length === 0
+                    ? '先添加至少一个执行者'
+                    : filled
+                    ? '发送这条消息，并立即拆成任务派发（Ctrl / ⌘ + Enter）'
+                    : hasPlan
+                    ? '把讨论好的方案拆成任务，派发给执行者'
+                    : '先描述要做的事'
+                }
+              >
+                <Play className="h-3 w-3 fill-current" />
+                {filled ? '直接派发' : '派发执行'}
+              </Button>
+            )}
+          />
+        </div>
+      </DropZone>
     </section>
-  );
-}
-
-function Composer({
-  snapshot,
-  planning,
-  input,
-  setInput,
-  inputRef: ref,
-  onSend,
-  onDispatch,
-  onStop,
-  onToggleAuto,
-}: ChatPanelProps & {
-  planning: boolean;
-  input: string;
-  setInput: (text: string) => void;
-  inputRef: RefObject<HTMLTextAreaElement | null>;
-}) {
-  const [sending, setSending] = useState(false);
-  const { orchestrator, executors, chat, settings } = snapshot;
-
-  // Grow with the text up to a third of the window.
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, window.innerHeight / 3)}px`;
-  }, [input]);
-
-  const text = input.trim();
-  const canSend = Boolean(orchestrator) && !planning && !sending;
-  const hasPlan = chat.some((m) => m.sender === 'orchestrator');
-  const canDispatch =
-    canSend && executors.length > 0 && (Boolean(text) || hasPlan);
-
-  const submit = async (dispatch: boolean) => {
-    if (dispatch ? !canDispatch : !canSend || !text) return;
-    setSending(true);
-    // Cleared only once accepted, so a failure never eats what was written.
-    const accepted = text ? await onSend(text, dispatch) : await onDispatch();
-    if (accepted && text) setInput('');
-    setSending(false);
-    ref.current?.focus();
-  };
-
-  return (
-    <div className="shrink-0 px-4 pb-4">
-      <div className="mx-auto max-w-[760px] rounded-2xl border border-line bg-panel transition focus-within:border-ink-3">
-        <textarea
-          ref={ref}
-          value={input}
-          rows={2}
-          aria-label="给统筹者的消息"
-          disabled={!orchestrator}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => {
-            // Enter also confirms a word in Chinese input methods; keyCode 229
-            // covers Safari, which ends the composition before this event.
-            if (e.key !== 'Enter' || e.nativeEvent.isComposing || e.keyCode === 229) {
-              return;
-            }
-            if (e.metaKey || e.ctrlKey) {
-              e.preventDefault();
-              void submit(true);
-            } else if (!e.shiftKey) {
-              e.preventDefault();
-              void submit(false);
-            }
-          }}
-          placeholder={
-            orchestrator ? '说明你想完成什么，或继续讨论方案' : '先为项目选择统筹模型'
-          }
-          className="block w-full resize-none bg-transparent px-4 pt-3 pb-1 text-base outline-none placeholder:text-ink-3"
-        />
-        <div className="flex items-center gap-2 p-2 pl-2.5">
-          <Switch
-            checked={settings.autoOrchestrate}
-            onChange={onToggleAuto}
-            title={`执行者完成后自动向统筹者回报，并由它决定下一步，最多 ${settings.maxCoordinationRounds} 轮`}
-          >
-            自动推进
-          </Switch>
-          <span className="flex-1" />
-          <Button
-            tone={text ? 'ghost' : canDispatch ? 'primary' : 'ghost'}
-            onClick={() => submit(true)}
-            disabled={!canDispatch}
-            title={
-              executors.length === 0
-                ? '先添加至少一个执行者'
-                : text
-                ? '发送这条消息，并立即拆成任务派发（Ctrl / ⌘ + Enter）'
-                : hasPlan
-                ? '把讨论好的方案拆成任务，派发给执行者'
-                : '先描述要做的事'
-            }
-          >
-            <Play className="h-3 w-3 fill-current" />
-            {text ? '直接派发' : '派发执行'}
-          </Button>
-          {planning ? (
-            <Button
-              tone="primary"
-              aria-label="停止统筹者"
-              title="停止统筹者"
-              onClick={() => orchestrator && onStop(orchestrator.id)}
-              className="!w-8 !px-0"
-            >
-              <Square className="h-3 w-3 fill-current" />
-            </Button>
-          ) : (
-            <Button
-              tone={text ? 'primary' : 'plain'}
-              aria-label="发送"
-              title="发送（Enter），换行用 Shift + Enter"
-              onClick={() => submit(false)}
-              disabled={!canSend || !text}
-              className="!w-8 !px-0"
-            >
-              <ArrowUp className="h-4 w-4" />
-            </Button>
-          )}
-        </div>
-      </div>
-    </div>
   );
 }
 
 const Message = memo(
   function Message({
     message: m,
+    projectId,
     orchestrator,
     tasks,
     executors,
     onRetryTask,
   }: {
     message: ChatMessage;
+    projectId: string;
     orchestrator: AgentInstance | null;
     tasks: PlannedTask[];
     executors: AgentInstance[];
     onRetryTask: (id: string) => void;
   }) {
-    if (m.sender === 'system') {
-      const info = m.level === 'info';
-      return (
-        <div
-          className={`flex items-start gap-2 text-sm ${info ? 'text-ink-2' : 'text-danger'}`}
-        >
-          {info ? (
-            <Info className="mt-0.5 h-4 w-4 shrink-0" />
-          ) : (
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-          )}
-          <span className="min-w-0 break-words whitespace-pre-wrap">{m.content}</span>
-        </div>
-      );
-    }
-
-    if (m.sender === 'user') {
-      return (
-        <div className="group flex items-end justify-end gap-2">
-          <MessageMeta message={m} />
-          <div className="max-w-[85%] rounded-2xl rounded-br-md bg-hover px-4 py-2.5 text-base break-words whitespace-pre-wrap">
-            {m.content}
-          </div>
-        </div>
-      );
-    }
+    if (m.sender === 'system') return <Notice level={m.level}>{m.content}</Notice>;
+    if (m.sender === 'user') return <UserMessage message={m} projectId={projectId} />;
 
     return (
       <div className="group">
@@ -337,7 +228,11 @@ const Message = memo(
           </ul>
         )}
         <div className="mt-1.5 -ml-1.5 flex items-center">
-          <MessageMeta message={m} name={orchestrator?.name !== m.senderName ? m.senderName : undefined} />
+          <MessageMeta
+            content={m.content}
+            timestamp={m.timestamp}
+            name={orchestrator?.name !== m.senderName ? m.senderName : undefined}
+          />
         </div>
       </div>
     );
@@ -353,28 +248,6 @@ const Message = memo(
         a.executors.map((e) => e.id + e.name + e.provider).join() ===
           b.executors.map((e) => e.id + e.name + e.provider).join()))
 );
-
-function MessageMeta({ message, name }: { message: ChatMessage; name?: string }) {
-  const [copied, setCopied] = useState(false);
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(message.content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch {
-      // clipboard blocked; the text can still be selected
-    }
-  };
-  return (
-    <span className="flex shrink-0 items-center gap-1 text-2xs text-ink-3 opacity-0 transition group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
-      <IconButton label={copied ? '已复制' : '复制'} onClick={copy} className="!h-6 !w-6">
-        {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-      </IconButton>
-      {name && <span>{name}</span>}
-      <time dateTime={message.timestamp}>{formatTime(message.timestamp)}</time>
-    </span>
-  );
-}
 
 export function TaskRow({
   task: t,
@@ -431,6 +304,11 @@ const INSTALL: Partial<Record<ProviderStatus['backend'], string>> = {
   codex: 'npm i -g @openai/codex',
   'claude-cli': 'npm i -g @anthropic-ai/claude-code',
   'gemini-cli': 'npm i -g @google/gemini-cli',
+  'qwen-code': 'npm i -g @qwen-code/qwen-code',
+  opencode: 'npm i -g opencode-ai',
+  copilot: 'npm i -g @github/copilot',
+  kilo: 'npm i -g @kilocode/cli',
+  codebuddy: 'npm i -g @tencent-ai/codebuddy-code',
 };
 
 function EmptyState({
@@ -438,6 +316,7 @@ function EmptyState({
   onRefresh,
   onAddExecutor,
   onPickExample,
+  onOpenSettings,
 }: ChatPanelProps & { onPickExample: (text: string) => void }) {
   const { orchestrator, executors, providers, discovering } = snapshot;
 
@@ -479,7 +358,9 @@ function EmptyState({
           <Button tone="primary" onClick={onRefresh}>
             重新检测
           </Button>
-          <span className="text-xs text-ink-3">装在其他位置？在设置里填写路径。</span>
+          <Button tone="ghost" onClick={onOpenSettings}>
+            装在其他位置，或想用 API Key？
+          </Button>
         </div>
       </div>
     );

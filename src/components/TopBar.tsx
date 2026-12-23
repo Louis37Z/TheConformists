@@ -3,7 +3,6 @@ import {
   Folder,
   Menu,
   Moon,
-  RefreshCw,
   Settings,
   Square,
   Sun,
@@ -14,12 +13,10 @@ import { Button, IconButton } from './ui';
 
 interface TopBarProps {
   snapshot: AppSnapshot;
-  refreshing: boolean;
   theme: 'dark' | 'light';
   onOpenMenu: () => void;
   onEditProject: () => void;
   onToggleTheme: () => void;
-  onRefresh: () => void;
   onOpenQuotas: () => void;
   onOpenSettings: () => void;
   onStopAll: () => void;
@@ -27,12 +24,10 @@ interface TopBarProps {
 
 export function TopBar({
   snapshot,
-  refreshing,
   theme,
   onOpenMenu,
   onEditProject,
   onToggleTheme,
-  onRefresh,
   onOpenQuotas,
   onOpenSettings,
   onStopAll,
@@ -48,7 +43,6 @@ export function TopBar({
   const lowest = Math.min(...limited.map((q) => q.remaining));
   const project = snapshot.activeProject;
   const cloud = project?.executionMode === 'cloud';
-  const busy = refreshing || snapshot.discovering;
 
   return (
     <header className="titlebar titlebar-end flex h-13 shrink-0 items-center gap-2 border-b border-line bg-panel pr-2.5 pl-2.5 lg:pl-4">
@@ -122,19 +116,13 @@ export function TopBar({
         </Button>
       )}
       <IconButton
-        label={busy ? '正在检测模型与额度' : '重新检测模型与额度'}
-        onClick={onRefresh}
-        disabled={busy}
-      >
-        <RefreshCw className={`h-4 w-4 ${busy ? 'animate-spin' : ''}`} />
-      </IconButton>
-      <IconButton
         label={theme === 'dark' ? '切换到浅色' : '切换到深色'}
         onClick={onToggleTheme}
+        className="md:hidden"
       >
         {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
       </IconButton>
-      <IconButton label="设置" onClick={onOpenSettings}>
+      <IconButton label="设置" onClick={onOpenSettings} className="md:hidden">
         <Settings className="h-4 w-4" />
       </IconButton>
     </header>

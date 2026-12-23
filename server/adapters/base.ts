@@ -21,6 +21,10 @@ export interface RunTurnParams {
   sessionId?: string;
   settings: AppSettings;
   signal?: AbortSignal;
+  /** Images attached to this turn, for models that can look at them */
+  images?: Array<{ path: string; mime: string }>;
+  /** Directories outside `cwd` the agent may read, such as the uploads */
+  extraDirs?: string[];
   onTextDelta?: (delta: string) => void;
   onToolEvent?: (summary: string) => void;
   onSystemEvent?: (summary: string) => void;
@@ -36,6 +40,10 @@ export interface RunTurnResult {
     totalTokens: number;
   };
   error?: string;
+  /** The error is a used-up quota or a rate limit */
+  limited?: boolean;
+  /** When the vendor says the quota is back */
+  limitResetsAt?: string;
 }
 
 export interface CliAdapter {
@@ -149,6 +157,9 @@ export function spawnSafe(
     cwd: safeCwd,
     env: options.env ?? process.env,
     windowsHide: true,
+    // Its own process group, so that stopping it reaches the real program
+    // behind an npm launcher script as well.
+    detached: process.platform !== 'win32',
   });
 
   // Decode as a stream: a multi-byte character (any Chinese text) can be split
@@ -169,8 +180,8 @@ function killTree(child: ChildProcess, signal: NodeJS.Signals): void {
         windowsHide: true,
         stdio: 'ignore',
       }).on('error', () => child.kill(signal));
-    } else {
-      child.kill(signal);
+    } else if (child.pid) {
+      process.kill(-child.pid, signal);
     }
   } catch {
     // already gone
@@ -248,7 +259,10 @@ export function attachAbort(
     killTree(child, 'SIGTERM');
     // `child.killed` only says a signal was sent, so check for an actual exit.
     setTimeout(() => {
-      if (child.exitCode === null && child.signalCode === null) {
+      if (
+        process.platform !== 'win32' || // the launcher may be gone, not its child
+        (child.exitCode === null && child.signalCode === null)
+      ) {
         killTree(child, 'SIGKILL');
       }
     }, 1500).unref();
@@ -282,4 +296,115 @@ export function createLineParser(onLine: (line: string) => void): {
       if (rem) onLine(rem);
     },
   };
+}
+
+export interface CliRun {
+  text: string;
+  sessionId?: string;
+  usage?: RunTurnResult['usage'];
+  error?: string;
+  limited?: boolean;
+  limitResetsAt?: string;
+  /** Add reply text and stream it */
+  say(delta: string): void;
+  setSession(id: unknown): void;
+  setUsage(input?: number, output?: number, total?: number): void;
+  /** End the CLI now, because it would silently wait for its quota */
+  giveUp(message: string, resetsAt?: string): void;
+}
+
+/**
+ * Run a CLI that takes its prompt on stdin and prints one JSON event per line.
+ * The prompt never goes on the command line: on Windows most CLIs are .cmd
+ * shims, and cmd.exe cuts an argument off at its first newline.
+ */
+export function runJsonCli(
+  binary: string,
+  args: string[],
+  params: RunTurnParams,
+  handlers: {
+    name: string;
+    onEvent?: (event: any, run: CliRun) => void;
+    /** Each line that is not JSON; ignored by default */
+    onPlainLine?: (line: string, run: CliRun) => void;
+    onStderrLine?: (line: string, run: CliRun) => void;
+    env?: NodeJS.ProcessEnv;
+  }
+): Promise<RunTurnResult> {
+  return new Promise((resolve) => {
+    const child = spawnSafe(binary, args, {
+      cwd: params.cwd,
+      env: { ...process.env, ...handlers.env },
+    });
+    const ownAbort = new AbortController();
+    const detachUser = attachAbort(child, params.signal);
+    const detachOwn = attachAbort(child, ownAbort.signal);
+    let stderr = '';
+
+    const run: CliRun = {
+      text: '',
+      sessionId: params.sessionId,
+      say(delta) {
+        run.text += delta;
+        params.onTextDelta?.(delta);
+      },
+      setSession(id) {
+        if (typeof id !== 'string' || !id || id === run.sessionId) return;
+        run.sessionId = id;
+        params.onSessionId?.(id);
+      },
+      setUsage(input = 0, output = 0, total = input + output) {
+        run.usage = { inputTokens: input, outputTokens: output, totalTokens: total };
+      },
+      giveUp(message, resetsAt) {
+        run.error = message;
+        run.limited = true;
+        run.limitResetsAt = resetsAt;
+        ownAbort.abort();
+      },
+    };
+
+    const stdout = createLineParser((line) => {
+      let event: unknown;
+      try {
+        event = JSON.parse(line);
+      } catch {
+        handlers.onPlainLine?.(line, run);
+        return;
+      }
+      if (event && typeof event === 'object') handlers.onEvent?.(event, run);
+      else handlers.onPlainLine?.(line, run);
+    });
+    const errors = createLineParser((line) => handlers.onStderrLine?.(line, run));
+
+    child.stdout?.on('data', (d) => stdout.push(String(d)));
+    child.stderr?.on('data', (d) => {
+      stderr = (stderr + String(d)).slice(-8000);
+      errors.push(String(d));
+    });
+
+    const finish = (error?: string) => {
+      detachUser();
+      detachOwn();
+      resolve({
+        text: run.text,
+        sessionId: run.sessionId,
+        usage: run.usage,
+        error: run.error ?? error,
+        limited: run.limited,
+        limitResetsAt: run.limitResetsAt,
+      });
+    };
+    child.on('error', (err) => finish(err.message));
+    child.on('close', (code) => {
+      stdout.flush();
+      errors.flush();
+      finish(
+        code !== 0 && !run.text.trim()
+          ? stderr.trim() || `${handlers.name} 已退出，代码 ${code}`
+          : undefined
+      );
+    });
+    child.stdin?.end(params.prompt);
+  });
 }

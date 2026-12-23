@@ -92,27 +92,29 @@ export const geminiCliAdapter: CliAdapter = {
       };
     }
 
-    const ver = await execCapture(binary, ['--version'], { timeoutMs: 5000 });
-    const models: ModelOption[] = [
-      {
-        key: 'gemini-cli:gemini-2.5-pro',
-        modelId: 'gemini-2.5-pro',
-        displayName: 'Gemini 2.5 Pro (CLI)',
-        provider: 'gemini',
-        backend: 'gemini-cli',
-        backendLabel: 'Gemini CLI',
-        available: true,
-      },
-      {
-        key: 'gemini-cli:gemini-2.5-flash',
-        modelId: 'gemini-2.5-flash',
-        displayName: 'Gemini 2.5 Flash (CLI)',
-        provider: 'gemini',
-        backend: 'gemini-cli',
-        backendLabel: 'Gemini CLI',
-        available: true,
-      },
-    ];
+    const [ver, list] = await Promise.all([
+      execCapture(binary, ['--version'], { timeoutMs: 5000 }),
+      execCapture(binary, ['--list-models'], { timeoutMs: 10000 }),
+    ]);
+    // "gemini-2.5-pro (Display name)"; older versions have no such option.
+    const listed = [...list.stdout.matchAll(/^([a-z][\w.-]*) \((.+)\)\s*$/gm)].map(
+      (m) => ({ id: m[1], name: m[2] === m[1] ? m[1] : `${m[2]}` })
+    );
+    const models: ModelOption[] = (listed.length > 0
+      ? listed
+      : [
+          { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro' },
+          { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' },
+        ]
+    ).map((m) => ({
+      key: `gemini-cli:${m.id}`,
+      modelId: m.id,
+      displayName: m.id === 'auto' ? 'Gemini 自动选择' : m.name,
+      provider: 'gemini',
+      backend: 'gemini-cli',
+      backendLabel: 'Gemini CLI',
+      available: true,
+    }));
 
     return {
       status: {
@@ -144,6 +146,7 @@ export const geminiCliAdapter: CliAdapter = {
     if (params.settings.permissionMode === 'auto') {
       args.push('--yolo');
     }
+    for (const dir of params.extraDirs ?? []) args.push(`--include-directories=${dir}`);
 
     return new Promise((resolve) => {
       const child = spawnSafe(binary, args, {

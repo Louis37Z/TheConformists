@@ -10,6 +10,11 @@ export const PROVIDER_META: Record<ProviderId, { label: string; color: string }>
   gpt: { label: 'GPT', color: 'var(--gpt)' },
   claude: { label: 'Claude', color: 'var(--claude)' },
   deepseek: { label: 'DeepSeek', color: 'var(--deepseek)' },
+  qwen: { label: '通义千问', color: 'var(--qwen)' },
+  kimi: { label: 'Kimi', color: 'var(--kimi)' },
+  glm: { label: '智谱 GLM', color: 'var(--glm)' },
+  grok: { label: 'Grok', color: 'var(--grok)' },
+  other: { label: '其他', color: 'var(--other)' },
 };
 
 export const STATUS_LABEL: Record<AgentStatus, string> = {
@@ -17,6 +22,7 @@ export const STATUS_LABEL: Record<AgentStatus, string> = {
   planning: '统筹中',
   running: '执行中',
   waiting: '等待中',
+  paused: '等额度',
   done: '已完成',
   error: '出错',
 };
@@ -24,6 +30,7 @@ export const STATUS_LABEL: Record<AgentStatus, string> = {
 export const TASK_STATUS_LABEL: Record<PlannedTask['status'], string> = {
   pending: '排队中',
   running: '执行中',
+  paused: '等额度恢复',
   done: '已完成',
   error: '失败',
   cancelled: '已中止',
@@ -53,6 +60,24 @@ export function formatTime(iso: string): string {
   } catch {
     return '';
   }
+}
+
+/** "14:30", or with the day if it is not today. */
+export function formatWhen(iso: string): string {
+  const d = new Date(iso);
+  const time = formatTime(iso);
+  const days = Math.round(
+    (new Date(d).setHours(0, 0, 0, 0) - new Date().setHours(0, 0, 0, 0)) / 864e5
+  );
+  if (days === 0) return time;
+  if (days === 1) return `明天 ${time}`;
+  return `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time}`;
+}
+
+export function formatSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 ** 2) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
 }
 
 export function formatResetCountdown(iso?: string): string {

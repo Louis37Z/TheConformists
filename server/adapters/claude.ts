@@ -141,6 +141,7 @@ export const claudeAdapter: CliAdapter = {
     if (params.sessionId) {
       args.push('--resume', params.sessionId);
     }
+    for (const dir of params.extraDirs ?? []) args.push(`--add-dir=${dir}`);
 
     return new Promise((resolve) => {
       const child = spawnSafe(binary, args, {
@@ -155,6 +156,8 @@ export const claudeAdapter: CliAdapter = {
       let usage: RunTurnResult['usage'];
       let stderrBuf = '';
       let errorMsg: string | undefined;
+      let limited = false;
+      let limitResetsAt: string | undefined;
 
       const parser = createLineParser((line) => {
         try {
@@ -163,6 +166,16 @@ export const claudeAdapter: CliAdapter = {
             sessionId = ev.session_id;
             params.onSessionId?.(sessionId!);
           }
+          if (
+            ev.type === 'rate_limit_event' &&
+            ev.rate_limit_info?.status === 'rejected'
+          ) {
+            limited = true;
+            const at = Number(ev.rate_limit_info.resetsAt);
+            if (at > 0) limitResetsAt = new Date(at * 1000).toISOString();
+          }
+          // The CLI words its own errors as an assistant message.
+          if (ev.message?.model === '<synthetic>') return;
           if (ev.type === 'assistant' && Array.isArray(ev.message?.content)) {
             for (const block of ev.message.content) {
               if (block.type === 'text' && typeof block.text === 'string') {
@@ -207,11 +220,18 @@ export const claudeAdapter: CliAdapter = {
       child.on('close', (code) => {
         detachAbort();
         parser.flush();
-        const text = finalResult || fullText;
+        const text = errorMsg ? fullText : finalResult || fullText;
         if (!errorMsg && code !== 0 && !text.trim()) {
           errorMsg = stderrBuf.trim() || `claude exited with code ${code}`;
         }
-        resolve({ text, sessionId, usage, error: errorMsg });
+        resolve({
+          text,
+          sessionId,
+          usage,
+          error: errorMsg,
+          limited: limited && Boolean(errorMsg),
+          limitResetsAt,
+        });
       });
 
       child.stdin?.end(params.prompt);

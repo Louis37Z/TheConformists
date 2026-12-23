@@ -5,6 +5,8 @@ import type {
   ProviderStatus,
 } from '../../shared/types.js';
 import type { CliAdapter } from './base.js';
+import { apiAdapter } from './api.js';
+import { moreAdapters } from './more.js';
 import { agyAdapter, agyRemoteAdapter } from './agy.js';
 import { codexAdapter } from './codex.js';
 import { deepseekAdapter } from './deepseek.js';
@@ -21,6 +23,8 @@ const ADAPTERS: CliAdapter[] = [
   deepseekAdapter,
   claudeAdapter,
   geminiCliAdapter,
+  ...moreAdapters,
+  apiAdapter,
   geminiWebAdapter,
   agyRemoteAdapter,
 ];

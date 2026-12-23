@@ -11,6 +11,7 @@ import {
   Check,
   Circle,
   CircleDashed,
+  Hourglass,
   LoaderCircle,
   X,
 } from 'lucide-react';
@@ -80,6 +81,45 @@ const MARKS: Record<ProviderId, ReactNode> = {
       fill="none"
     />
   ),
+  qwen: (
+    <path
+      d="M12.6 8A4.9 4.9 0 1 1 8 3.1 4.9 4.9 0 0 1 12.6 8ZM9.6 9.8l4 4"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      fill="none"
+    />
+  ),
+  kimi: <path d="M13.8 10.3A6.3 6.3 0 1 1 6.2 2.1a5.2 5.2 0 0 0 7.6 8.2Z" />,
+  glm: (
+    <path
+      d="M3 3.2h10L3 12.8h10"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      fill="none"
+    />
+  ),
+  grok: (
+    <path
+      d="M2.5 13.5 13.5 2.5M5 11a4.3 4.3 0 0 1 5-6.9M11.4 5.4A4.3 4.3 0 0 1 6 11.9"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      fill="none"
+    />
+  ),
+  other: (
+    <path
+      d="m3 4.5 3.6 3.5L3 11.5M8.5 12H13"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      fill="none"
+    />
+  ),
 };
 
 export function ProviderMark({
@@ -124,6 +164,8 @@ export function StatusIcon({
     case 'waiting':
     case 'pending':
       return <CircleDashed className={`${cls} text-ink-3`} />;
+    case 'paused':
+      return <Hourglass className={`${cls} text-warn`} />;
     case 'done':
       return <Check className={`${cls} text-ink-2`} strokeWidth={2.5} />;
     case 'error':

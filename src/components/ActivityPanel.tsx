@@ -8,6 +8,7 @@ import type {
 } from '../../shared/types';
 import { useStickToBottom } from '../hooks/ui';
 import { BUS_KIND_LABEL, formatTime } from '../lib/theme';
+import { Changes } from './Changes';
 import { TaskRow } from './ChatPanel';
 import { Button, ProviderMark, Tabs } from './ui';
 
@@ -21,7 +22,7 @@ type Filter = 'all' | BusMessageKind;
 const FILTERS: Filter[] = ['all', 'dispatch', 'peer', 'result'];
 
 export function ActivityPanel(props: ActivityPanelProps) {
-  const [tab, setTab] = useState<'bus' | 'tasks'>('bus');
+  const [tab, setTab] = useState<'bus' | 'tasks' | 'changes'>('bus');
   const { bus, tasks, executors } = props.snapshot;
 
   return (
@@ -33,11 +34,14 @@ export function ActivityPanel(props: ActivityPanelProps) {
           tabs={[
             { key: 'bus', label: '通信', count: bus.length },
             { key: 'tasks', label: '任务', count: tasks.length },
+            { key: 'changes', label: '改动' },
           ]}
         />
       </div>
       {tab === 'bus' ? (
         <Bus key={props.snapshot.activeProjectId} {...props} />
+      ) : tab === 'changes' ? (
+        <Changes key={props.snapshot.activeProjectId} snapshot={props.snapshot} />
       ) : tasks.length === 0 ? (
         <Empty>派发后的任务和结果会列在这里</Empty>
       ) : (

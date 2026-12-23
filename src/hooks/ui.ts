@@ -25,12 +25,16 @@ export function useNow(active: boolean): number {
 export function useStickToBottom<T extends HTMLElement>(content: unknown) {
   const ref = useRef<T>(null);
   const pinned = useRef(true);
+  const lastTop = useRef(0);
   const [away, setAway] = useState(false);
 
   const onScroll = useCallback(() => {
     const el = ref.current;
     if (!el) return;
-    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    // Only scrolling up lets go; the content also grows and rewraps by itself.
+    if (el.scrollHeight - el.scrollTop - el.clientHeight < 48) pinned.current = true;
+    else if (el.scrollTop < lastTop.current) pinned.current = false;
+    lastTop.current = el.scrollTop;
     setAway(!pinned.current);
   }, []);
 

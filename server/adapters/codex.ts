@@ -187,13 +187,15 @@ export const codexAdapter: CliAdapter = {
       }
     }
 
+    // Through -c, because `exec resume` does not accept -s.
     if (params.executionMode !== 'cloud') {
       if (params.settings.permissionMode === 'auto') {
-        args.push('-s', 'workspace-write', '-c', 'approval_policy="never"');
+        args.push('-c', 'sandbox_mode="workspace-write"', '-c', 'approval_policy="never"');
       } else {
-        args.push('-s', 'read-only', '-c', 'approval_policy="never"');
+        args.push('-c', 'sandbox_mode="read-only"', '-c', 'approval_policy="never"');
       }
     }
+    for (const image of params.images ?? []) args.push(`--image=${image.path}`);
 
     args.push('-');
 

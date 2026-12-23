@@ -4,11 +4,14 @@ import {
   dialog,
   ipcMain,
   Menu,
+  nativeImage,
   nativeTheme,
   Notification,
+  powerSaveBlocker,
   screen,
   session,
   shell,
+  Tray,
   type MenuItemConstructorOptions,
   type Rectangle,
 } from 'electron';
@@ -30,6 +33,7 @@ const COLORS = {
 
 let win: BrowserWindow | null = null;
 let server: RunningServer | null = null;
+let tray: Tray | null = null;
 let quitting = false;
 
 // --- Window placement -------------------------------------------------------
@@ -160,7 +164,8 @@ function createWindow(url: string): BrowserWindow {
     savePlacement(w);
     if (quitting) return;
     event.preventDefault();
-    void quit();
+    if (tray && server?.engine.getSnapshot().settings.keepInBackground) hideToTray(w);
+    else void quit();
   });
   w.on('closed', () => {
     win = null;
@@ -178,15 +183,80 @@ function focusWindow(): void {
   win.focus();
 }
 
+// --- Background -------------------------------------------------------------
+
+const trayHintFile = () => path.join(app.getPath('userData'), 'tray-hint');
+
+function hideToTray(w: BrowserWindow): void {
+  w.hide();
+  // Said once: a window that vanishes while its program goes on is a surprise.
+  if (fs.existsSync(trayHintFile())) return;
+  try {
+    fs.writeFileSync(trayHintFile(), '');
+  } catch {
+    // it will be said again
+  }
+  notify('TheConformists 仍在后台运行', 'AI 会继续工作。点托盘图标或再次启动程序即可打开，右键图标可以退出。', focusWindow);
+}
+
+function describe(snapshot: AppSnapshot): string {
+  const running = snapshot.projects.filter((p) => p.isRunning).length;
+  if (running > 0) return `${running} 个项目正在运行`;
+  return snapshot.breakpoints.length > 0 ? '等待额度恢复' : '空闲';
+}
+
+function createTray({ engine }: RunningServer): void {
+  try {
+    const size = process.platform === 'darwin' ? 18 : process.platform === 'win32' ? 16 : 22;
+    const image = nativeImage.createFromPath(path.join(ROOT, 'desktop/icon.png'));
+    tray = new Tray(image.resize({ width: size, height: size, quality: 'best' }));
+  } catch (err) {
+    // A desktop without a tray: closing the window then quits as usual.
+    console.error('[desktop] no tray', err);
+    return;
+  }
+  let shown = '';
+  let blocker: number | undefined;
+  const update = (snapshot: AppSnapshot) => {
+    // Paused work must wake up on time too.
+    const busy =
+      snapshot.projects.some((p) => p.isRunning) ||
+      (snapshot.settings.autoResume && snapshot.breakpoints.some((b) => b.resumeAt));
+    if (busy && blocker === undefined) {
+      blocker = powerSaveBlocker.start('prevent-app-suspension');
+    } else if (!busy && blocker !== undefined) {
+      powerSaveBlocker.stop(blocker);
+      blocker = undefined;
+    }
+    const status = describe(snapshot);
+    if (status === shown) return;
+    shown = status;
+    tray?.setToolTip(`TheConformists · ${status}`);
+    tray?.setContextMenu(
+      Menu.buildFromTemplate([
+        { label: status, enabled: false },
+        { type: 'separator' },
+        { label: '打开 TheConformists', click: focusWindow },
+        { label: '退出', click: () => void quit() },
+      ])
+    );
+  };
+  tray.on('click', focusWindow);
+  update(engine.getSnapshot());
+  engine.on('snapshot', update);
+}
+
 /** Quit, asking first if that would cut off agents that are still working. */
 async function quit(): Promise<void> {
   if (quitting) return;
   if (win && server?.engine.hasRunningTurns()) {
+    focusWindow();
     const { response } = await dialog.showMessageBox(win, {
       type: 'warning',
       title: 'TheConformists',
       message: '还有 AI 在工作，要退出吗？',
-      detail: '退出会中止它们正在进行的任务。对话和已完成的结果会保留。',
+      detail:
+        '退出会中止它们正在进行的任务。对话和已完成的结果会保留。只关闭窗口则会让它们在后台继续（可在设置里更改）。',
       buttons: ['中止并退出', '取消'],
       defaultId: 1,
       cancelId: 1,
@@ -196,40 +266,66 @@ async function quit(): Promise<void> {
   }
   quitting = true;
   win?.hide();
+  tray?.destroy();
+  tray = null; // the agents being stopped still report
   await server?.close();
   app.exit(0);
 }
 
 // --- Notifications ----------------------------------------------------------
 
-/** Tell someone who switched to another window that a project has finished. */
-function watchForFinish({ engine }: RunningServer): void {
+function notify(title: string, body: string, onClick: () => void): void {
+  if (!Notification.isSupported()) return;
+  const note = new Notification({ title, body });
+  note.on('click', onClick);
+  note.show();
+}
+
+function clock(iso: string): string {
+  const d = new Date(iso);
+  const time = d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === new Date().toDateString()
+    ? time
+    : `${d.getMonth() + 1} 月 ${d.getDate()} 日 ${time}`;
+}
+
+/** Tell someone who is looking elsewhere what has finished or got stuck. */
+function watchForNews({ engine }: RunningServer): void {
   let running = new Set<string>();
+  let known: Set<string> | null = null;
   engine.on('snapshot', (snapshot: AppSnapshot) => {
-    const now = new Set(
-      snapshot.projects.filter((p) => p.isRunning).map((p) => p.id)
-    );
-    const finished = snapshot.projects.filter(
-      (p) => running.has(p.id) && !now.has(p.id)
-    );
+    const now = new Set(snapshot.projects.filter((p) => p.isRunning).map((p) => p.id));
+    const finished = snapshot.projects.filter((p) => running.has(p.id) && !now.has(p.id));
     running = now;
+    // Those found at the start are old news.
+    const before = known ?? new Set(snapshot.breakpoints.map((b) => b.id));
+    const stuck = snapshot.breakpoints.filter((b) => !before.has(b.id));
+    known = new Set(snapshot.breakpoints.map((b) => b.id));
     if (!win || win.isFocused() || quitting) return;
-    for (const project of finished) {
+
+    const open = (projectId: string) => () => {
+      focusWindow();
+      try {
+        engine.selectProject(projectId);
+      } catch {
+        // deleted since
+      }
+    };
+    // One for each AI, however many of its tasks are waiting.
+    for (const b of stuck.filter((x, i) => stuck.findIndex((y) => y.agentId === x.agentId) === i)) {
       win.flashFrame(true);
-      if (!Notification.isSupported()) continue;
-      const note = new Notification({
-        title: project.name,
-        body: 'AI 团队已停下，点击查看结果。',
-      });
-      note.on('click', () => {
-        focusWindow();
-        try {
-          engine.selectProject(project.id);
-        } catch {
-          // deleted since
-        }
-      });
-      note.show();
+      const next = !b.resumeAt
+        ? '需要充值或换一个模型，点击处理。'
+        : snapshot.settings.autoResume
+        ? `${clock(b.resumeAt)} 会自动继续，也可以现在换模型接着做。`
+        : `${clock(b.resumeAt)} 之后可以继续。`;
+      notify(`${b.agentName} 额度用尽`, `${b.projectName}：${next}`, open(b.projectId));
+    }
+    for (const project of finished) {
+      // Already told why it stopped.
+      if (snapshot.breakpoints.some((b) => b.projectId === project.id)) continue;
+      win.flashFrame(true);
+      notify(project.name, 'AI 已停下，点击查看结果。', open(project.id));
     }
   });
 }
@@ -296,8 +392,9 @@ async function start(): Promise<void> {
     }
     server = await startServer({ port: 0, pickFolder });
   }
-  watchForFinish(server);
+  watchForNews(server);
   win = createWindow(server.url);
+  createTray(server);
   win.on('session-end', () => server?.engine.shutdown());
 }
 
@@ -316,6 +413,7 @@ if (!app.requestSingleInstanceLock()) {
   app.setAppUserModelId('com.theconformists.desktop');
   if (process.platform !== 'darwin') Menu.setApplicationMenu(null);
   app.on('second-instance', focusWindow);
+  app.on('activate', focusWindow); // macOS: the Dock icon
   app.on('before-quit', (event) => {
     if (quitting) return;
     event.preventDefault();

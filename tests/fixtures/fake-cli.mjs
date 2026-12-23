@@ -4,6 +4,7 @@
  * invoked through a symlink or wrapper, and decides which
  * CLI to imitate from FAKE_CLI or the name it was started under.
  */
+import fs from 'node:fs';
 import path from 'node:path';
 
 const kind = process.env.FAKE_CLI || path.basename(process.argv[1]).replace(/\..*$/, '');
@@ -49,7 +50,6 @@ const inlinePrompt = pIdx !== -1 && args[pIdx + 1] && !args[pIdx + 1].startsWith
 const prompt = inlinePrompt || (await readStdin());
 
 if (process.env.FAKE_CLI_LOG) {
-  const fs = await import('node:fs');
   fs.appendFileSync(
     process.env.FAKE_CLI_LOG,
     JSON.stringify({ kind, args, prompt, at: Date.now(), pid: process.pid }) + '\n'
@@ -58,6 +58,30 @@ if (process.env.FAKE_CLI_LOG) {
 
 /** Pick the scripted reply for this prompt. */
 function reply() {
+  // FAKE_LIMIT is a file of "<text in the prompt>\t<error>" lines; while it has
+  // one that matches, the quota of this CLI is used up.
+  if (process.env.FAKE_LIMIT && fs.existsSync(process.env.FAKE_LIMIT)) {
+    for (const line of fs.readFileSync(process.env.FAKE_LIMIT, 'utf8').split('\n')) {
+      const [match, error] = line.split('\t');
+      if (error && prompt.includes(match)) return { error };
+    }
+  }
+  const me = prompt.match(/轮到你（(.+?)）发言/)?.[1];
+  if (me) {
+    if (/ROOM_FAIL/.test(prompt) && me === '乙') return { error: 'model crashed' };
+    if (/ROOM_PASS/.test(prompt)) return { text: '[[PASS]]' };
+    if (/ROOM_NAME/.test(prompt) && me === '甲') return { text: `${me}：我想听 @丙 怎么说` };
+    const count = Number(fs.existsSync(process.env.FAKE_COUNT ?? '') ? fs.readFileSync(process.env.FAKE_COUNT, 'utf8') : 0) + 1;
+    if (process.env.FAKE_COUNT) fs.writeFileSync(process.env.FAKE_COUNT, String(count));
+    const lines = [
+      '我先抛个观点：小团队一开始就该用单体，拆分的成本比想象中高得多。',
+      '同意一半。单体没问题，但模块边界要从第一天就划清楚，不然后面想拆都拆不动。',
+      '你们都在说架构，我更关心部署。单体回滚简单，这点对三个人的团队比什么都重要。',
+      '回滚确实是关键。那数据库呢？如果共用一个库，边界划得再清楚也是假的。',
+      '可以按模块分 schema，跨模块只走接口。先不分库，但假装已经分了。',
+    ];
+    return { text: lines[(count - 1) % lines.length] };
+  }
   const ids = [...prompt.matchAll(/id="(exec-[^"]+)"/g)].map((m) => m[1]);
   const body = prompt.split('\n---\n').slice(1).join('\n---\n');
   if (body.includes('ECHO_FAIL')) return { error: 'simulated failure' };
